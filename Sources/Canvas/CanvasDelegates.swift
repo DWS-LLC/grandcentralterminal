@@ -314,7 +314,7 @@ extension CanvasView: CanvasConnDelegate {
     /// leaves you where you are.
     func attach(_ name: String) {
         guard canvases[name] != nil else {
-            guard let h = GCTConfig.current.remotes.first(where: { $0.name == name }),
+            guard let h = GCTConfig.knownRemotes.first(where: { $0.name == name }),
                   !attaching.contains(name) else { return }
 
             attaching.insert(name)
@@ -353,7 +353,7 @@ extension CanvasView: CanvasConnDelegate {
     /// Reload-config: an attached host that lost its config entry detaches,
     /// a dropped one is redialed. Hosts that were never attached stay alone.
     func syncRemotes() {
-        let wanted = Set(GCTConfig.current.remotes.map(\.name))
+        let wanted = Set(GCTConfig.knownRemotes.map(\.name))
         for name in canvases.keys where name != LocalHost && !wanted.contains(name) {
             detach(name)
         }
@@ -365,7 +365,7 @@ extension CanvasView: CanvasConnDelegate {
 
     // Attached hosts whose connection dropped.
     private func missingRemotes() -> [GCTRemoteHost] {
-        GCTConfig.current.remotes.filter { canvases[$0.name] != nil && hub.conn(forOwner: $0.name) == nil }
+        GCTConfig.knownRemotes.filter { canvases[$0.name] != nil && hub.conn(forOwner: $0.name) == nil }
     }
 
     // Keeps redialing dropped hosts until every attached one is back.
@@ -397,7 +397,7 @@ extension CanvasView: CanvasConnDelegate {
                 self.remoteRetry.end(h.name)
 
                 let explicit = self.attaching.remove(h.name) != nil
-                let current = self.canvases[h.name] != nil && GCTConfig.current.remotes.contains(h)
+                let current = self.canvases[h.name] != nil && GCTConfig.knownRemotes.contains(h)
                 guard let conn, current, self.hub.conn(forOwner: h.name) == nil else {
                     conn?.close()
                     if explicit, self.canvases[h.name] != nil {

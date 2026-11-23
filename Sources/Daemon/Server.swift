@@ -4,6 +4,8 @@
 import Foundation
 import Common
 
+private let beaconEnv = "GCT_BEACON"
+
 // A connected UI plus its pane subscriptions.
 final class Remote: @unchecked Sendable {
     let conn: Conn
@@ -212,6 +214,10 @@ final class Server {
         guard fd >= 0 else { log("tcp listen on \(port) failed: \(errno)"); return }
         _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
         log("tcp listening on \(port)")
+        // GCT_BEACON=0 keeps it off the LAN's "who is out there" list.
+        if ProcessInfo.processInfo.environment[beaconEnv] != "0" {
+            BeaconSender(port: port).start()
+        }
         while true {
             let cfd = accept(fd, nil, nil)
             if cfd < 0 {

@@ -58,6 +58,33 @@ token = "<token>"
 proxy = "user@bastion"   # or an ~/.ssh/config alias
 ```
 
+## Connect without config
+
+Right-click → Session → "Connect to Session…" (also the last row of `⌘P`, and
+"Connect To Session" in `⌘⇧P`) opens a sheet like Finder's Connect to Server:
+type `host` or `host:port`, or pick a session from the list. The list holds the
+hosts you already have and every daemon on the LAN that announced itself.
+Then:
+
+1. The token (masked; empty if the daemon has none).
+2. The session attaches and shows, like any other. Until you save it, it
+   lasts this run: it redials when it drops, and quitting forgets it.
+3. "Add to config?" writes a `[host.<name>]` table to `config.toml` (name,
+   proxy and color are asked for) and the host is a normal one from then on.
+   "Not Now" asks again next time; "Never for This Host" and "Don't ask again"
+   stop it, for that host or every host.
+
+A host already in your config skips the token and just opens. A saved host
+shows up under "New remote pane" (a session-only one can only be attached,
+because your daemon doesn't know it).
+
+**Discovery.** A `gctd` serving TCP (`--port`) broadcasts "a gctd is here" over
+UDP port 7421 every 3 seconds, on every subnet it sits on; never a token.
+The canvas listens only while the sheet is open. `GCT_BEACON=0` keeps a
+daemon off the list. Broadcasts don't cross routers, so a host on another
+subnet or behind a bastion is typed in. The first time, macOS asks to let the
+canvas find devices on your local network.
+
 ## Sessions
 
 ```

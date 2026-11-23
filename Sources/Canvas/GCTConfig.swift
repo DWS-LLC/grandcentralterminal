@@ -314,6 +314,7 @@ enum GCTAction: String, CaseIterable {
     case reloadConfig = "reload-config"
     case relaxLayout = "relax-layout"
     case nextSession = "next-session"
+    case connectToSession = "connect-to-session"
     case commandPalette = "command-palette"
     case commandGroupAssign1 = "command-group-assign-1"
     case commandGroupAssign2 = "command-group-assign-2"
@@ -362,6 +363,16 @@ extension GCTAction {
 
 struct GCTConfig {
     static var current = GCTConfig()
+    // Hosts attached this run with no config entry ("Connect to session").
+    // They outlive a config reload; quitting forgets them.
+    static var sessionOnly = [GCTRemoteHost]()
+    // Everything the canvas can attach: the config's hosts, then the
+    // session-only ones whose name the config doesn't already hold.
+    static var knownRemotes: [GCTRemoteHost] {
+        current.remotes + sessionOnly.filter { loose in
+            !current.remotes.contains { $0.name == loose.name }
+        }
+    }
 
     var appearance: GCTAppearance = .system
     // Color specs: nil = mode default, "ghostty" = ghostty's background, else hex.

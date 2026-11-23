@@ -27,7 +27,7 @@ extension CanvasView {
 
     /// This machine first, then every attached host.
     var sessionNames: [String] {
-        [LocalHost] + GCTConfig.current.remotes.map(\.name).filter { canvases[$0] != nil }
+        [LocalHost] + GCTConfig.knownRemotes.map(\.name).filter { canvases[$0] != nil }
     }
 
     /// Fade the canvas out, swap sessions underneath, fade the new one in.
@@ -238,21 +238,20 @@ extension CanvasView {
 
     /// Every configured session, attached or not: the pane browser's rows.
     func switcherSessions() -> [SwitcherSession] {
-        ([LocalHost] + GCTConfig.current.remotes.map(\.name)).map {
+        ([LocalHost] + GCTConfig.knownRemotes.map(\.name)).map {
             SwitcherSession(name: $0, note: sessionNote($0))
         }
     }
 
     /// "Session": every configured host, attached or not. Picking one
-    /// attaches it if needed and shows it; attached hosts can be detached.
+    /// attaches it if needed and shows it; attached hosts can be detached,
+    /// and any other daemon can be connected to by address.
     func sessionMenuItem() -> NSMenuItem? {
-        guard !GCTConfig.current.remotes.isEmpty else { return nil }
-
         let count = canvases.count
         let sessions = NSMenuItem(title: "Session: \(session) (\(count) attached)",
                                   action: nil, keyEquivalent: "")
         let submenu = NSMenu(title: "Session")
-        let names = [LocalHost] + GCTConfig.current.remotes.map(\.name)
+        let names = [LocalHost] + GCTConfig.knownRemotes.map(\.name)
         for name in names {
             let item = NSMenuItem(title: sessionRowTitle(name),
                                   action: #selector(switchSessionFromMenu(_:)),
@@ -275,8 +274,19 @@ extension CanvasView {
             item.representedObject = name
             submenu.addItem(item)
         }
+
+        submenu.addItem(.separator())
+        let connect = NSMenuItem(title: "Connect to Session…",
+                                 action: #selector(connectFromMenu(_:)), keyEquivalent: "")
+        connect.target = self
+        submenu.addItem(connect)
+
         sessions.submenu = submenu
         return sessions
+    }
+
+    @objc func connectFromMenu(_ sender: NSMenuItem) {
+        connectToSession()
     }
 
     @objc func switchSessionFromMenu(_ sender: NSMenuItem) {

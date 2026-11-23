@@ -16,6 +16,9 @@ private let paneSymbol = "terminal"
 private let localSymbol = "laptopcomputer"
 private let remoteSymbol = "server.rack"
 private let currentMark = "current"
+private let connectTitle = "Connect to session…"
+private let connectSymbol = "network"
+private let connectSection = "New session"
 
 private let jumpHints = [
     PickerHint(key: "⏎", what: "jump"), PickerHint(key: "↑↓", what: "select"),
@@ -38,11 +41,13 @@ struct SwitcherSession {
 private enum Pick {
     case session(String)
     case pane(SwitcherPane)
+    case connect
 }
 
 final class SwitcherView: NSView {
     var onSelect: ((String, PaneID) -> Void)?
     var onSession: ((String) -> Void)?
+    var onConnect: (() -> Void)?
     var onDismiss: (() -> Void)?
 
     private let card = PickerCard(frame: .zero)
@@ -112,6 +117,13 @@ final class SwitcherView: NSView {
             }
         }
 
+        // The way out to a session that isn't listed: last, and kept unless the box is looking for something else.
+        if needle.isEmpty || connectTitle.lowercased().contains(needle) {
+            items.append(.section(title: connectSection, symbol: connectSymbol))
+            items.append(.line(PickerLine(symbol: connectSymbol, title: connectTitle)))
+            picks.append(.connect)
+        }
+
         // Typing picks the best pane; an empty box picks the one you were on before.
         let target = needle.isEmpty ? (matches.dropFirst().first ?? matches.first) : matches.first
         let at = target.flatMap { t in
@@ -159,6 +171,8 @@ final class SwitcherView: NSView {
             onSession?(name)
         case .pane(let p):
             onSelect?(p.session, p.meta.id)
+        case .connect:
+            onConnect?()
         }
     }
 }

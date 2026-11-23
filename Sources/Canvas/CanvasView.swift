@@ -2784,6 +2784,7 @@ final class CanvasView: NSView {
         case .moveWindowToSnap: snapFocusedToNearest()
         case .reloadConfig: reloadConfig()
         case .nextSession: nextSession()
+        case .connectToSession: connectToSession()
         // The whole canvas, whatever is focused: the menu narrows, the key doesn't.
         case .relaxLayout: relaxCanvas(scope: .all)
         case .commandGroupAssign1, .commandGroupRecall1,
@@ -4032,6 +4033,9 @@ final class CanvasView: NSView {
         // Attaches the host first when it isn't yet.
         s.onSession = { [weak self] name in
             self?.openSession(name)
+        }
+        s.onConnect = { [weak self] in
+            self?.connectToSession()
         }
         s.onDismiss = { [weak self] in
             self?.window?.makeFirstResponder(self)

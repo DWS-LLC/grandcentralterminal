@@ -531,11 +531,11 @@ final class PaneView: NSView {
 enum HostStyle {
     static func color(for host: String) -> NSColor? {
         guard host != "local", !host.isEmpty else { return nil }
-        if let h = GCTConfig.current.remotes.first(where: { $0.name == host }),
+        if let h = GCTConfig.knownRemotes.first(where: { $0.name == host }),
            let c = h.color.spec(dark: GCTTheme.isDark()), let nc = NSColor(gctHex: c) {
             return nc
         }
-        guard GCTConfig.current.remotes.contains(where: { $0.name == host }) else {
+        guard GCTConfig.knownRemotes.contains(where: { $0.name == host }) else {
             // Unknown host (stale pane after config removal): grey it.
             return NSColor.systemGray
         }
