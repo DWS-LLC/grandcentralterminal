@@ -88,6 +88,12 @@ pip-aware = true
 # cmd+z fullscreen fills the free strip beside the PiP, not the whole
 # viewport. Needs pip-aware = true.
 pip-aware-zoom = true
+# HUDs (panes locked to the screen): every camera fit/center (fit-all,
+# `⌘⇧Z`, focus moves) lands panes in the free space beside them instead of
+# under them. Hidden HUDs don't count.
+hud-aware = true
+# cmd+z fullscreen fills the free space beside the HUDs, not the whole viewport.
+hud-aware-zoom = true
 # Unfocused panes fade after dim-delay seconds without output; output wakes
 # them, and panes that are blocked or have a notice never dim. 0 = off (max 0.9).
 dim-inactive = 0.35

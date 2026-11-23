@@ -1,7 +1,8 @@
-// Max-zoom camera for a set of pane rects around a keep-out hole.
+// Max-zoom camera for a set of pane rects around keep-out holes (the PiP
+// window, HUDs).
 //
-// Fitting the bounding box into the biggest strip beside the hole wastes
-// the bbox's empty corners. Panes only need to clear the hole themselves:
+// Fitting the bounding box into the biggest strip beside a hole wastes
+// the bbox's empty corners. Panes only need to clear the holes themselves:
 //
 //   strip fit (bbox clear)          packed fit (panes clear)
 //   ┌─────┬────────────────┐       ┌─────┬──────────────────┐
@@ -11,8 +12,8 @@
 //   │       └────┘ └─────┘ │       │ │    │└──────┘ └─────┘ │
 //   └──────────────────────┘       └─┴────┴─────────────────┘
 //
-// For a given zoom, each pane forbids a rect of camera offsets (those
-// that land it on the hole). Free offsets are the area minus those rects,
+// For a given zoom, each pane forbids a rect of camera offsets per hole
+// (those that land it on the hole). Free offsets are the area minus those rects,
 // so a free offset always exists at a rect edge or the preferred center.
 
 import CoreGraphics
@@ -22,9 +23,9 @@ enum FitSolver {
     private static let edgeSlack: CGFloat = 0.001
 
     // Largest-zoom camera keeping every pane (world rects) inside `area`
-    // and clear of `keepOut` (both view coords), centered as far as the
-    // hole allows. Nil when not even the smallest zoom fits.
-    static func fit(_ rects: [CGRect], in area: CGRect, keepOut: CGRect,
+    // and clear of every `keepOut` (both view coords), centered as far as
+    // the holes allow. Nil when not even the smallest zoom fits.
+    static func fit(_ rects: [CGRect], in area: CGRect, keepOut: [CGRect],
                     scales: ClosedRange<CGFloat>) -> Camera? {
         let bbox = rects.reduce(CGRect.null) { $0.union($1) }
         guard !bbox.isNull, bbox.width > 0, bbox.height > 0 else { return nil }
@@ -55,17 +56,19 @@ enum FitSolver {
 
     // The free offset nearest the centered one at `scale`, or nil.
     private static func place(_ rects: [CGRect], _ bbox: CGRect, _ area: CGRect,
-                              _ keepOut: CGRect, _ scale: CGFloat) -> Camera? {
+                              _ keepOut: [CGRect], _ scale: CGFloat) -> Camera? {
         let xs = span(area.minX - bbox.minX * scale, area.maxX - bbox.maxX * scale)
         let ys = span(area.minY - bbox.minY * scale, area.maxY - bbox.maxY * scale)
         let center = CGPoint(x: area.midX - bbox.midX * scale,
                              y: area.midY - bbox.midY * scale)
 
-        let banned = rects.map { r in
-            CGRect(x: keepOut.minX - r.maxX * scale,
-                   y: keepOut.minY - r.maxY * scale,
-                   width: keepOut.width + r.width * scale,
-                   height: keepOut.height + r.height * scale)
+        let banned = rects.flatMap { r in
+            keepOut.map { hole in
+                CGRect(x: hole.minX - r.maxX * scale,
+                       y: hole.minY - r.maxY * scale,
+                       width: hole.width + r.width * scale,
+                       height: hole.height + r.height * scale)
+            }
         }
 
         let xEdges = candidates(banned.flatMap { [$0.minX, $0.maxX] }, center.x, xs)

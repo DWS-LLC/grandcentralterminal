@@ -325,6 +325,19 @@ func number(_ f: [String: String], _ key: String) -> Double? {
     return n
 }
 
+// Where a HUD docks: a corner, the insets from it, and its size, all in
+// screen points. dx=/dy= default to a small gap off the window edge.
+func hudPlacement(corner raw: String, _ f: [String: String], size: Extent) -> HudPlacement {
+    guard let corner = HudCorner(name: raw) else {
+        bad("corner must be top-left, top-right, bottom-left or bottom-right, got \(raw)")
+    }
+
+    return HudPlacement(corner: corner,
+                        dx: number(f, "dx") ?? HudPlacement.defaultInset,
+                        dy: number(f, "dy") ?? HudPlacement.defaultInset,
+                        w: size.w, h: size.h)
+}
+
 // `for=10m`: how long wait gives up after. Absent = forever.
 func waitLimit(_ f: [String: String]) -> TimeInterval? {
     guard let raw = f["for"] else { return nil }
@@ -549,6 +562,13 @@ case "open":
     }
     if side != nil, caller == nil { bad("side= needs a calling pane or parent=") }
     if side != nil, f["rect"] != nil { bad("side= and rect= both place the pane; pick one") }
+    // hud= docks it to the screen instead of the layout: no side, no rect,
+    // and a size in screen points (a share of some pane means nothing there).
+    if let corner = f["hud"] {
+        if w.version < HudProtoVersion { die(staleHud) }
+        if side != nil || f["rect"] != nil { bad("hud= docks to the screen; drop side= and rect=") }
+        guard let s = f["size"], !s.contains("%") else { bad("hud=\(corner) needs size=w,h in screen points") }
+    }
     // A caller's own size is the wrong size for the job; make it say one.
     if caller != nil, f["size"] == nil, f["rect"] == nil {
         bad("open needs size=w,h or w%,h% (or rect=); size it for the job, not the caller")
@@ -576,12 +596,14 @@ case "open":
     if peerHost != nil, w.version < PeerProtoVersion { die(stalePeers) }
     let cwd = f["cwd"] ?? (peerHost == nil ? FileManager.default.currentDirectoryPath : nil)
     let reqID = UUID().uuidString
+    let hud = f["hud"].map { hudPlacement(corner: $0, f, size: extent) }
+    if hud != nil { join = nil }
     _ = c.conn.send(tag: .createPane, json: CreatePane(
         rect: anchor, cwd: cwd, name: f["name"], command: f["cmd"],
         joinGroup: join, joinDirection: join == nil ? nil : (side ?? .right).rawValue,
         keepOpen: keepOpen,
         parent: parent ?? (f["rect"] == nil ? callerLink : nil), reqID: reqID,
-        host: peerHost))
+        host: peerHost, hud: hud))
     // Answer is a paneCreated broadcast; errorReply on spawn failure.
     // Tag-check first: a stray broadcast decodes as nothing, not as the
     // wrong reply (all reply shapes are [$id] flat strings otherwise).
@@ -802,6 +824,34 @@ case "move":
     guard let pane = resolvePane(w, rest[0]) else { missing("pane \(rest[0])") }
     let rect = parseRect(String(rest[1].dropFirst("rect=".count)))
     _ = c.conn.send(tag: .movePane, json: MovePane(id: pane.id, rect: rect))
+    exit(0)
+
+case "hud":
+    // gctd hud <pane> on|off [corner=top-left] [size=w,h] [dx=..] [dy=..]
+    // on docks the pane to the screen: it holds its spot while the camera
+    // pans and zooms, and stays up across sessions. off lets it go back to
+    // the canvas, where it was before it was docked.
+    guard rest.count >= 2, rest[1] == "on" || rest[1] == "off" else { bad(hudUsage) }
+    let f = flags(Array(rest.dropFirst(2)))
+    let c = needClient()
+    guard let w = c.welcome() else { die("no reply from daemon") }
+    guard w.version >= HudProtoVersion else { die(staleHud) }
+    guard let pane = resolvePane(w, rest[0]) else { missing("pane \(rest[0])") }
+    guard rest[1] == "on" else {
+        _ = c.conn.send(tag: .setHud, json: SetHud(id: pane.id, hud: nil, rect: pane.rect))
+        exit(0)
+    }
+
+    var extent = Extent(w: pane.rect.w, h: pane.rect.h)
+    if let s = f["size"] {
+        do {
+            extent = try Placement.size(s, caller: nil)
+        } catch {
+            bad("size must be w,h in screen points, got \(s)")
+        }
+    }
+    let place = hudPlacement(corner: f["corner"] ?? "top-left", f, size: extent)
+    _ = c.conn.send(tag: .setHud, json: SetHud(id: pane.id, hud: place, rect: pane.rect))
     exit(0)
 
 case "camera":

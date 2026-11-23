@@ -367,7 +367,7 @@ final class Server {
         case .movePane:
             guard let req: MovePane = frame.decode() else { return }
             lock.lock()
-            guard let pane = panes[req.id] else { lock.unlock(); return }
+            guard let pane = panes[req.id], pane.meta.hud == nil else { lock.unlock(); return }
             // Arbiter: resolve against the TRUE store before broadcast,
             // so the stream itself is overlap-free (clients apply as-is).
             // Policy comes from the client (allowOverlap flag); default
@@ -416,7 +416,7 @@ final class Server {
             lock.lock()
             var updated = [PaneMeta]()
             for m in req.moves {
-                guard let pane = panes[m.id], Self.sane(m.rect) else { continue }
+                guard let pane = panes[m.id], pane.meta.hud == nil, Self.sane(m.rect) else { continue }
                 pane.meta.rect = m.rect
                 updated.append(pane.meta)
             }
@@ -612,6 +612,27 @@ final class Server {
             lock.unlock()
             broadcast(tag: .paneMeta, json: meta)
 
+        case .setHud:
+            guard let req: SetHud = frame.decode() else { return }
+            lock.lock()
+            guard let pane = panes[req.id] else { lock.unlock(); return }
+
+            // Locked: floating, groupless, out of the layout. Released: it
+            // stays floating and lands at the rect the client picked.
+            pane.meta.hud = req.hud
+            pane.meta.rect = req.rect
+            var left = Pruned()
+            if req.hud != nil {
+                pane.meta.floating = true
+                left = leaveGroupsLocked(req.id)
+            }
+            let meta = pane.meta
+            scheduleSaveLocked()
+            lock.unlock()
+            broadcast(tag: .paneMeta, json: meta)
+            for g in left.touched { broadcast(tag: .groupMeta, json: g) }
+            for gid in left.emptied { broadcast(tag: .groupExit, json: GroupRef(id: gid)) }
+
         case .dumpPane:
             // Read-only ring snapshot. Never subscribes, never resizes:
             // agents poll this for background-task inspection.
@@ -797,9 +818,11 @@ final class Server {
 
     private func groupMetasLocked() -> [GroupID: GroupMeta] { groups }
 
+    // World rects only: a HUD pane has no world position, so it never
+    // blocks, shoves or anchors anything.
     private func paneRectsLocked() -> [PaneID: Rect] {
         var out = [PaneID: Rect]()
-        for (id, p) in panes { out[id] = p.meta.rect }
+        for (id, p) in panes where p.meta.hud == nil { out[id] = p.meta.rect }
         return out
     }
 
@@ -879,27 +902,30 @@ final class Server {
         var tiesGone = [String]()    // under two strands left
     }
 
+    // Take a pane out of every group it is in; groups left empty are
+    // deleted. Fills only the group half of the result.
+    private func leaveGroupsLocked(_ id: PaneID) -> Pruned {
+        var out = Pruned()
+        for (gid, var g) in groups where g.members.contains(id) {
+            g.members.removeAll { $0 == id }
+            if g.members.isEmpty {
+                groups.removeValue(forKey: gid)
+                out.emptied.append(gid)
+            } else {
+                groups[gid] = g
+                out.touched.append(g)
+            }
+        }
+        return out
+    }
+
     // Drop a dead pane from every group and tie. Groups left with no live
     // members are deleted (empty groups don't linger in menus); ties left
     // under two strands likewise. Returns survivors for the meta
     // broadcasts, dead ids for the exit ones.
     @discardableResult
     private func prunePaneLocked(_ id: PaneID) -> Pruned {
-        var out = Pruned()
-        var touched = [GroupMeta]()
-        var emptied = [GroupID]()
-        for (gid, var g) in groups where g.members.contains(id) {
-            g.members.removeAll { $0 == id }
-            if g.members.isEmpty {
-                groups.removeValue(forKey: gid)
-                emptied.append(gid)
-            } else {
-                groups[gid] = g
-                touched.append(g)
-            }
-        }
-        out.touched = touched
-        out.emptied = emptied
+        var out = leaveGroupsLocked(id)
 
         for (tid, t) in ties {
             let live = t.strands.filter { $0.parent != id && $0.child != id }
@@ -991,7 +1017,10 @@ final class Server {
         let id = PaneID()
         let rect: Rect
         let gap = gapLocked(req.gap)
-        if req.joinGroup != nil {
+        if req.hud != nil {
+            // A HUD has no world slot: nothing to dodge, nothing to join.
+            rect = req.rect
+        } else if req.joinGroup != nil {
             var obstacles = [Rect]()
             for (gid, b) in GroupLayout.bounds(groups: metas, panes: rects)
                 where gid != req.joinGroup {
@@ -1008,7 +1037,7 @@ final class Server {
             rect = obstacles.isEmpty ? req.rect
                 : Overlap.resolve(req.rect, obstacles: obstacles, gap: gap)
         }
-        if req.host != nil {
+        if req.host != nil, req.hud == nil {
             reserved[id] = rect
         }
         lock.unlock()
@@ -1016,6 +1045,8 @@ final class Server {
         var meta = PaneMeta(id: id, rect: rect, name: req.name,
                             cwd: cwd, host: LocalHost, title: nil, exited: false)
         meta.parent = req.parent
+        meta.hud = req.hud
+        meta.floating = req.hud != nil
         if let hostName = req.host {
             meta.host = hostName
             createProxy(requester, req, meta: meta)
@@ -1048,7 +1079,7 @@ final class Server {
         // Every moved pane broadcasts its new frame.
         var joined: GroupMeta?
         var shoved = [PaneID: Rect]()
-        if let join = req.joinGroup, var g = groups[join],
+        if let join = req.joinGroup, var g = groups[join], req.hud == nil,
            !g.members.contains(pane.id) {
             var trialGroups = groups
             var trial = g

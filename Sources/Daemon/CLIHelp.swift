@@ -21,7 +21,7 @@ let commandHelp: [CommandHelp] = [
                 summary: "all commands, or the details of one"),
 
     CommandHelp(name: "open",
-                synopsis: "open [cwd=..] [name=..] [cmd=..] [group=..] [parent=<pane>] [side=right|left|above|below] [size=w,h|w%,h%] [rect=x,y,w,h] [host=<peer>] [--keep-open] [--wait [for=<span>]]",
+                synopsis: "open [cwd=..] [name=..] [cmd=..] [group=..] [parent=<pane>] [side=right|left|above|below] [size=w,h|w%,h%] [rect=x,y,w,h] [hud=<corner>] [host=<peer>] [--keep-open] [--wait [for=<span>]]",
                 summary: "open a pane beside focused/origin, print its id",
                 notes: """
                 side= the caller's edge it lands on (default right).
@@ -31,6 +31,10 @@ let commandHelp: [CommandHelp] = [
                 The pane never takes focus (unless nothing is focused); `gctd focus` does.
                 parent= wires it to that pane, whoever calls.
                 host= runs it on a [host.<peer>] machine.
+                hud=top-left (or bottom-left, top-right, bottom-right) docks it to the
+                screen instead of the layout: it stays put while the camera moves and
+                across sessions. Needs size=w,h in screen points; dx= dy= set the gap
+                from that corner (default 16). No side=, rect= or group.
                 --wait blocks until the pane's program ends and exits with its status
                 (id is printed first), like `rex run --wait`. for=10m gives up after
                 that long and exits 124.
@@ -44,6 +48,16 @@ let commandHelp: [CommandHelp] = [
                 summary: "remove a tie"),
     CommandHelp(name: "move", synopsis: "move <pane> rect=x,y,w,h",
                 summary: "place a pane (overlap rules still apply)"),
+    CommandHelp(name: "hud", synopsis: "hud <pane> on|off [corner=top-left] [size=w,h] [dx=..] [dy=..]",
+                summary: "dock a pane to the screen (a HUD), or send it back to the canvas",
+                notes: """
+                A HUD keeps its place on screen while the camera pans and zooms, and
+                stays up when you switch session. Good for a monitor TUI.
+                on: corner= top-left (default), bottom-left, top-right or bottom-right;
+                size= screen points (default: the pane's own size); dx= dy= the gap
+                from that corner (default 16).
+                off: back on the canvas, at the spot it had before it was docked.
+                """),
     CommandHelp(name: "list", synopsis: "list [--json]",
                 summary: "panes + groups, one per line (alias: status)",
                 notes: """

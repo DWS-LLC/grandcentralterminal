@@ -248,6 +248,16 @@ final class HostHub {
                                   allowOverlap: req.allowOverlap, gap: req.gap))
     }
 
+    // The pane's daemon is new enough to lock panes to the screen.
+    func supportsHud(_ id: PaneID) -> Bool {
+        remotePane(id)?.0.supportsHud ?? false
+    }
+
+    func setHud(_ req: SetHud) {
+        guard let (c, remote) = remotePane(req.id) else { return }
+        c.setHud(SetHud(id: remote, hud: req.hud, rect: req.rect))
+    }
+
     func sendInput(_ id: PaneID, _ data: Data) {
         guard let (c, remote) = remotePane(id) else { return }
         c.sendInput(remote, data)

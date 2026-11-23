@@ -60,6 +60,8 @@ func ambiguous(_ query: String, _ rows: [String]) -> Never {
 let staleDaemon = "daemon predates wait (proto < \(WaitProtoVersion)); relaunch the app to refresh it"
 let staleVerbs = "daemon predates font and session (proto < \(CanvasVerbProtoVersion)); relaunch the app to refresh it"
 let staleKeepOpen = "daemon predates keep-open (proto < \(KeepOpenProtoVersion)); relaunch the app to refresh it"
+let staleHud = "daemon predates HUD panes (proto < \(HudProtoVersion)); relaunch the app to refresh it"
+let hudUsage = "hud <pane> on|off [corner=top-left] [size=w,h] [dx=..] [dy=..]"
 let stalePeers = "daemon predates hosts (proto < \(PeerProtoVersion)); relaunch the app to refresh it"
 
 // Block on the pane's paneExit and leave with the program's status. The
@@ -103,6 +105,7 @@ struct PaneJSON: Encodable {
     var exited: Bool
     var offline: Bool
     var floating: Bool
+    var hud: HudJSON?
     var rect: RectJSON
     var title: String?
     var proc: String?
@@ -113,6 +116,15 @@ struct PaneJSON: Encodable {
     var group: String?
     var groupName: String?
     var guestOf: String?
+}
+
+// A HUD pane's dock: corner, insets from it, size; screen points.
+struct HudJSON: Encodable {
+    var corner: String
+    var dx: Double
+    var dy: Double
+    var w: Double
+    var h: Double
 }
 
 struct GroupJSON: Encodable {
@@ -161,6 +173,7 @@ func paneJSON(_ w: Welcome, _ p: PaneMeta, names: [PaneID: String]) -> PaneJSON 
         name: names[p.id] ?? p.name ?? "Terminal",
         cwd: p.cwd, host: p.host, exited: p.exited, offline: p.offline,
         floating: p.floating,
+        hud: p.hud.map { HudJSON(corner: $0.corner.rawValue, dx: $0.dx, dy: $0.dy, w: $0.w, h: $0.h) },
         rect: RectJSON(x: p.rect.x, y: p.rect.y, w: p.rect.w, h: p.rect.h),
         title: p.title, proc: p.proc, exe: p.exe, repoRoot: p.repoRoot, worktree: p.worktree,
         parent: p.parent?.uuid.uuidString,
@@ -214,6 +227,9 @@ func inspectLines(_ p: PaneJSON) -> [String] {
         ("rect", "\(Int(p.rect.x)),\(Int(p.rect.y)) \(Int(p.rect.w))x\(Int(p.rect.h))"),
     ]
     if p.floating { rows.append(("floating", "yes")) }
+    if let h = p.hud {
+        rows.append(("hud", "\(h.corner) +\(Int(h.dx)),+\(Int(h.dy)) \(Int(h.w))x\(Int(h.h))"))
+    }
 
     return rows.compactMap { key, value in
         value.map { "\(key.padding(toLength: inspectKeyWidth, withPad: " ", startingAt: 0))\($0)" }

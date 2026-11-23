@@ -143,8 +143,9 @@ final class PaneView: NSView {
         let r = NSRect(x: meta.rect.x, y: meta.rect.y,
                        width: meta.rect.w, height: meta.rect.h)
         // A zoomed pane's frame is the local fullscreen; meta.rect keeps
-        // the real one until unzoom.
-        if r != frame, !isZoomed {
+        // the real one until unzoom. A HUD's frame comes from its screen
+        // placement; meta.rect is the world rect it returns to.
+        if r != frame, !isZoomed, meta.hud == nil {
             assert(Thread.isMainThread, "update(meta:) off main")
             setRect(r, notifySurface: true)
         }
@@ -167,6 +168,7 @@ final class PaneView: NSView {
         self.meta.cwd = meta.cwd
         self.meta.floating = meta.floating
         self.meta.offline = meta.offline
+        self.meta.hud = meta.hud
         applyChrome()
     }
 
@@ -176,6 +178,12 @@ final class PaneView: NSView {
         frame = rect
         layoutChrome()
         syncSurfaceSize()
+    }
+
+    // A HUD's frame, in view points: local like the zoom frame, so the
+    // world rect in meta stays put for when the HUD is released.
+    func setHudFrame(_ rect: NSRect) {
+        setZoomFrame(rect)
     }
 
     func setRect(_ rect: NSRect, notifySurface: Bool) {
@@ -477,7 +485,8 @@ final class PaneView: NSView {
         let markers = [
             commandSlots.map { "⌘\($0)" }.joined(separator: " "),
             hasNotice ? "●" : "", local || !meta.offline ? "" : "○",
-            meta.exited ? "✕" : "", isZoomed ? "⤢" : "", meta.floating ? "⬆" : "",
+            meta.exited ? "✕" : "", isZoomed ? "⤢" : "",
+            meta.hud != nil ? "⌖" : meta.floating ? "⬆" : "",
         ].filter { !$0.isEmpty }.joined(separator: " ")
 
         let out = NSMutableAttributedString()

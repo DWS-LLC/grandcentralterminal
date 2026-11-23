@@ -305,6 +305,8 @@ enum GCTAction: String, CaseIterable {
     case groupSelection = "group-selection"
     case ungroup = "ungroup"
     case toggleFloating = "toggle-floating"
+    case toggleHud = "toggle-hud"
+    case toggleHudVisible = "toggle-hud-visible"
     case togglePaneSelection = "toggle-pane-selection"
     case clearPaneSelection = "clear-pane-selection"
     case toggleSnapping = "toggle-snapping"
@@ -455,6 +457,10 @@ struct GCTConfig {
     var pipAware = true
     // cmd+z fullscreen follows the same rule (needs pip-aware too).
     var pipAwareZoom = true
+    // Camera fits, centering and cmd+z likewise keep clear of HUD panes:
+    // panes land in the free space beside them, not under them.
+    var hudAware = true
+    var hudAwareZoom = true
     // Unfocused panes that have gone quiet fade by this much (0 = off).
     var dimInactive = 0.35
     // Seconds of silence before an unfocused pane dims; output wakes it.
@@ -607,6 +613,12 @@ struct GCTConfig {
         }
         if let v = root["pip-aware-zoom"] {
             cfg.pipAwareZoom = flag(v, cfg.pipAwareZoom)
+        }
+        if let v = root["hud-aware"] {
+            cfg.hudAware = flag(v, cfg.hudAware)
+        }
+        if let v = root["hud-aware-zoom"] {
+            cfg.hudAwareZoom = flag(v, cfg.hudAwareZoom)
         }
         if let s = root["dim-inactive"], let n = Double(s), (0.0...0.9).contains(n) {
             cfg.dimInactive = n
@@ -836,6 +848,8 @@ struct GCTConfig {
             .groupSelection: KeySequence("cmd+g")!,
             .ungroup: KeySequence("cmd+shift+g")!,
             .toggleFloating: KeySequence("cmd+f")!,
+            .toggleHud: KeySequence("cmd+shift+f")!,
+            .toggleHudVisible: KeySequence("cmd+shift+o")!,
             .togglePaneSelection: KeySequence("cmd+d")!,
             .clearPaneSelection: KeySequence("cmd+shift+d")!,
             .toggleSnapping: KeySequence("cmd+shift+s")!,
@@ -943,6 +957,13 @@ struct GCTConfig {
     # cmd+z fullscreen fills the free strip beside the PiP instead of the
     # whole viewport. Needs pip-aware = true.
     pip-aware-zoom = true
+    # HUDs: every camera fit/center (fit-all, cmd+shift+z, focus moves) lands
+    # panes in the free space beside the HUDs instead of under them. Checked
+    # at fit time; hidden HUDs don't count.
+    hud-aware = true
+    # cmd+z fullscreen fills the free space beside the HUDs, not the whole
+    # viewport.
+    hud-aware-zoom = true
     # Unfocused panes fade after dim-delay seconds without output; output
     # wakes them, and panes that are blocked or have a notice never dim.
     # 0 turns it off (max 0.9).
@@ -1185,6 +1206,12 @@ struct GCTConfig {
     # allowed every window already overlaps, so toggling only changes the
     # stacking + marker. Re-press re-tiles into the layout.
     toggle-floating = "cmd+f"
+    # HUD: lock the focused pane to the screen. It keeps its spot on the
+    # glass while the camera pans and zooms, and stays up across sessions
+    # (a monitor TUI, say). Press again on a focused HUD to release it.
+    toggle-hud = "cmd+shift+f"
+    # Hide or show every HUD at once. They keep running while hidden.
+    toggle-hud-visible = "cmd+shift+o"
     # Snapping: flip magnetic window snapping at runtime (session-only;
     # never moves already-placed panes). Default bind below; rebind or
     # set "none" to unbind.

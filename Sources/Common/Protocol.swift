@@ -6,7 +6,7 @@
 
 import Foundation
 
-public let ProtoVersion: UInt16 = 11
+public let ProtoVersion: UInt16 = 12
 // First protocol revision whose daemon understands MsgTag.arrangePanes.
 public let ArrangeProtoVersion: UInt16 = 2
 // First protocol revision whose daemon understands MsgTag.layoutPolicy.
@@ -30,6 +30,9 @@ public let EventProtoVersion: UInt16 = 10
 // First protocol revision whose daemon relays a script's command palette
 // entries (CanvasVerb.palette).
 public let PaletteProtoVersion: UInt16 = 11
+// First protocol revision whose daemon keeps HUD panes (MsgTag.setHud,
+// CreatePane.hud): floating panes locked to the screen, not the camera.
+public let HudProtoVersion: UInt16 = 12
 
 // PaneExit.code of a pane whose status nobody collected.
 public let ExitUnknown: Int32 = -1
@@ -72,6 +75,7 @@ public enum MsgTag: UInt8 {
     case waitPane    = 28 // JSON PaneRef (reply: paneExit now if it already ended)
     case subscribeEvents = 29 // no payload (this client wants MsgTag.event frames)
     case reportEvent = 30 // JSON PaneEvent (canvas -> daemon: something only it saw)
+    case setHud      = 31 // JSON SetHud (lock a pane to the screen, or release it)
 
     // daemon -> client
     case welcome     = 64 // JSON Welcome
@@ -220,22 +224,26 @@ public struct CreatePane: Codable, Sendable {
     // Peer host to run the pty on ([host.<name>]); the pane still lives in
     // THIS daemon's layout. Nil = a local pty. Decodes missing as nil.
     public var host: String?
+    // Born locked to the screen (a HUD): no world placement, `rect` is
+    // only the world rect it returns to when released. Decodes missing as nil.
+    public var hud: HudPlacement?
     public init(rect: Rect, cwd: String? = nil, name: String? = nil,
                 command: String? = nil, allowOverlap: Bool = false, gap: Double = 0,
                 joinGroup: GroupID? = nil, joinDirection: String? = nil,
                 keepOpen: Bool = false,
                 parent: PaneID? = nil, reqID: String? = nil,
-                host: String? = nil) {
+                host: String? = nil, hud: HudPlacement? = nil) {
         self.rect = rect; self.cwd = cwd; self.name = name
         self.command = command; self.allowOverlap = allowOverlap; self.gap = gap
         self.joinGroup = joinGroup; self.joinDirection = joinDirection
         self.keepOpen = keepOpen
         self.parent = parent; self.reqID = reqID
         self.host = host
+        self.hud = hud
     }
     enum CodingKeys: String, CodingKey {
         case rect, cwd, name, command, allowOverlap, gap, joinGroup, joinDirection
-        case keepOpen, parent, reqID, host
+        case keepOpen, parent, reqID, host, hud
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -251,6 +259,7 @@ public struct CreatePane: Codable, Sendable {
         parent = try c.decodeIfPresent(PaneID.self, forKey: .parent)
         reqID = try c.decodeIfPresent(String.self, forKey: .reqID)
         host = try c.decodeIfPresent(String.self, forKey: .host)
+        hud = try c.decodeIfPresent(HudPlacement.self, forKey: .hud)
     }
 }
 
@@ -362,6 +371,11 @@ public struct PaneMeta: Codable, Sendable {
     public var guestOf: String?
     // Proxy pane whose peer link is down: kept in the layout, input dropped.
     public var offline: Bool
+    // HUD: locked to the screen at this placement, so `rect` is no longer
+    // a world position (it is where the pane lands when released) and the
+    // daemon's layout ignores the pane. Implies `floating`. Decodes missing
+    // (old daemons) as nil.
+    public var hud: HudPlacement?
     public init(id: PaneID, rect: Rect, name: String?, cwd: String, host: String,
                 title: String?, exited: Bool, floating: Bool = false) {
         self.id = id; self.rect = rect; self.name = name; self.cwd = cwd
@@ -371,7 +385,7 @@ public struct PaneMeta: Codable, Sendable {
     }
     enum CodingKeys: String, CodingKey {
         case id, rect, name, cwd, host, title, exited, floating
-        case proc, exe, repoRoot, worktree, parent, guestOf, offline
+        case proc, exe, repoRoot, worktree, parent, guestOf, offline, hud
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -390,6 +404,7 @@ public struct PaneMeta: Codable, Sendable {
         parent = try c.decodeIfPresent(PaneID.self, forKey: .parent)
         guestOf = try c.decodeIfPresent(String.self, forKey: .guestOf)
         offline = try c.decodeIfPresent(Bool.self, forKey: .offline) ?? false
+        hud = try c.decodeIfPresent(HudPlacement.self, forKey: .hud)
     }
 }
 
@@ -629,6 +644,18 @@ public struct SetFloating: Codable, Sendable {
         floating = try c.decode(Bool.self, forKey: .floating)
         allowOverlap = try c.decodeIfPresent(Bool.self, forKey: .allowOverlap) ?? false
         gap = try c.decodeIfPresent(Double.self, forKey: .gap) ?? 0
+    }
+}
+
+// Lock a pane to the screen (`hud` set) or release it (`hud` nil). Locking
+// implies floating and takes the pane out of its group and out of the
+// layout. `rect` is the world rect the pane keeps: released, it lands there.
+public struct SetHud: Codable, Sendable {
+    public var id: PaneID
+    public var hud: HudPlacement?
+    public var rect: Rect
+    public init(id: PaneID, hud: HudPlacement?, rect: Rect) {
+        self.id = id; self.hud = hud; self.rect = rect
     }
 }
 

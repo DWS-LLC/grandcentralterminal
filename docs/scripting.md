@@ -62,12 +62,13 @@ acts for: its own, or inside a handler the pane the event came from.
 
 | Call | |
 |---|---|
-| `gct.pane.open{cmd, name, cwd, side, size, rect, group, parent, host, keep_open}` | like `gctd open`. Returns `{pane_id}`. `side` is `right`, `left`, `above` or `below`; `size` is `"w,h"` or `"33%,100%"` |
+| `gct.pane.open{cmd, name, cwd, side, size, rect, group, parent, host, keep_open, hud, dx, dy}` | like `gctd open`. Returns `{pane_id}`. `side` is `right`, `left`, `above` or `below`; `size` is `"w,h"` or `"33%,100%"`. `hud` (`"top-left"`, `"bottom-left"`, `"top-right"`, `"bottom-right"`) docks it to the screen instead: it needs `size = "w,h"` in screen points, takes `dx`/`dy` for the gap from that corner, and refuses `side`, `rect` and `group` |
 | `gct.pane.close{pane}` / `rename{pane, name}` / `focus{pane}` | |
 | `gct.pane.send{pane, text, enter=true, paste=false}` | keys, not a command |
 | `gct.pane.dump{pane, limit, strip_ansi}` | `{text, truncated, dropped, bytes}` |
 | `gct.pane.notify{pane, title, body}` | desktop notification; clicking focuses the pane |
 | `gct.pane.move{pane, rect={x,y,w,h}}` | |
+| `gct.pane.hud{pane, on=true, corner, size, dx, dy}` | dock a pane to the screen (a HUD: it holds its spot while the camera moves, and across sessions), or `on=false` to send it back to the canvas where it was. `corner` defaults to `"top-left"`, `size` to the pane's own |
 | `gct.pane.wait{pane, timeout}` | `{exit_code}`, or `{closed=true}` for a pane closed without a status. `nil, "timeout"` |
 | `gct.pane.list{}` / `inspect{pane}` | the shapes `gctd list --json` and `gctd inspect --json` print |
 | `gct.group.create{panes, name, color}` / `delete{group}` | |

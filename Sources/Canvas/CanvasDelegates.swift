@@ -71,6 +71,8 @@ extension CanvasView: CanvasConnDelegate {
     func connPaneMeta(_ meta: PaneMeta, owner: String) {
         withCanvas(owner) {
             let m = hub.inboundPane(meta, owner: owner)
+            if applyHudMeta(m) == .taken { return }
+
             // Our own zoom movePane echoes back here: the zoomed pane's frame
             // is local-only until unzoom (restore persists it), so never let
             // the broadcast shrink it back to the saved rect mid-zoom.
@@ -96,12 +98,12 @@ extension CanvasView: CanvasConnDelegate {
                 hub.sendInput(local, ProgramStatusStore.queryReply)
             }
             if r.changed {
-                let was = panes[local]?.programStatus?.state
-                panes[local]?.programStatus = programStatus.summary(for: local)
+                let was = anyPane(local)?.programStatus?.state
+                anyPane(local)?.programStatus = programStatus.summary(for: local)
                 if source == .live { noticeStatus(local, from: was) }
             }
             if source == .live { arrange.noteOutput(local) } else { notices.noteReplay(local) }
-            panes[local]?.host?.feed(data)
+            anyPane(local)?.host?.feed(data)
         }
     }
 
@@ -117,7 +119,7 @@ extension CanvasView: CanvasConnDelegate {
             let local = hub.localPane(remote: id, owner: owner)
             // keep-open: the program ended, the pane and its scrollback stay.
             if kept {
-                panes[local]?.markEnded()
+                anyPane(local)?.markEnded()
                 return
             }
             removePane(local)
@@ -276,6 +278,8 @@ extension CanvasView: CanvasConnDelegate {
         withCanvas(owner) {
             let owned = panes.keys.filter { hub.owner(of: $0) == owner }
             for id in owned { removePane(id); hub.forgetPane(id) }
+            let ownedHuds = hud.all.map(\.id).filter { hub.owner(of: $0) == owner }
+            for id in ownedHuds { removePane(id); hub.forgetPane(id) }
             let ownedGroups = groupMetas.keys.filter { hub.groupOwner(of: $0) == owner }
             for id in ownedGroups {
                 groupViews[id]?.removeFromSuperview()
@@ -489,7 +493,7 @@ extension CanvasView: GhosttyAppDelegate {
     }
 
     func surfaceTitle(_ host: SurfaceHost, _ title: String) {
-        if let pane = panes[host.paneID] {
+        if let pane = anyPane(host.paneID) {
             var m = pane.meta
             m.title = title
             pane.update(meta: m)
@@ -503,7 +507,7 @@ extension CanvasView: GhosttyAppDelegate {
         // The daemon tracks cwd via proc polling for local panes; OSC 7
         // from remote (ssh) panes lands here — tell the daemon so the
         // titlebar and persisted cwd stay correct.
-        guard let pane = panes[host.paneID] else { return }
+        guard let pane = anyPane(host.paneID) else { return }
         var m = pane.meta
         m.cwd = pwd
         pane.update(meta: m)
@@ -536,7 +540,7 @@ extension CanvasView: GhosttyAppDelegate {
     }
 
     func surfaceLink(_ host: SurfaceHost, _ url: String?) {
-        panes[host.paneID]?.linkPreview = url
+        anyPane(host.paneID)?.linkPreview = url
     }
 
     // Schemeless = file path (`~/x`, `/tmp/y`), like Ghostty's own app.

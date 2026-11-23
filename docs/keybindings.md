@@ -23,6 +23,8 @@ hotkey is the one exception, a system-wide key that can't be a sequence.
 | `⌘W` | close focused pane (every selected pane when focused is selected) | `close-pane` |
 | `⌘R` | rename focused pane (its group, if it has one) | `rename-pane` |
 | `⌘F` | float / re-tile focused pane | `toggle-floating` |
+| `⌘⇧F` | lock focused pane to the screen (HUD), or release a focused HUD | `toggle-hud` |
+| `⌘⇧O` | hide / show every HUD | `toggle-hud-visible` |
 | `⌘⇧H/J/K/L` | new pane on that side of the focused pane | `open-new-window-{left,below,above,right}` |
 | `⌘⌃H/J/K/L` | grow focused pane toward left/down/up/right (shoves blockers) | `grow-window-*` |
 | `⌘⌃⇧H/J/K/L` | shrink focused pane from that edge | `shrink-window-*` |

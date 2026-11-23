@@ -150,6 +150,7 @@ final class CanvasConn: @unchecked Sendable {
     // An old daemon would ignore `host` and open the pane locally instead.
     func createPane(_ req: CreatePane) {
         guard req.host == nil || peerVersion >= PeerProtoVersion else { return }
+        guard req.hud == nil || supportsHud else { return }
         conn.send(tag: .createPane, json: req)
     }
     func attachPane(_ req: AttachPane) { conn.send(tag: .attachPane, json: req) }
@@ -185,6 +186,12 @@ final class CanvasConn: @unchecked Sendable {
     }
     func paneCwd(_ req: PaneCwd) { conn.send(tag: .paneCwd, json: req) }
     func setFloating(_ req: SetFloating) { conn.send(tag: .setFloating, json: req) }
+    // An old daemon drops the connection on an unknown tag.
+    var supportsHud: Bool { peerVersion >= HudProtoVersion }
+    func setHud(_ req: SetHud) {
+        guard supportsHud else { return }
+        conn.send(tag: .setHud, json: req)
+    }
     func sendInput(_ id: PaneID, _ data: Data) {
         conn.sendData(tag: .inputPane, paneID: id, data: data)
     }

@@ -108,6 +108,11 @@ extension CanvasView {
     func setupNotices() {
         // The pane may live in a parked session: show that one first.
         notifier.onOpen = { [weak self] id in
+            // A HUD is on screen whatever the session: just give it the keyboard.
+            if let self, self.hud.pane(id) != nil {
+                self.focusHud(id)
+                return
+            }
             guard let self, let owner = self.hub.owner(of: id),
                   self.canvases[owner] != nil else { return }
 
@@ -123,19 +128,19 @@ extension CanvasView {
         NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil,
             queue: .main) { [weak self] _ in
-            guard let id = self?.focusedID else { return }
+            guard let id = self?.hud.focusedID ?? self?.focusedID else { return }
             self?.clearNotice(id)
         }
     }
 
     // `title` nil = the pane's own name leads.
     func postNotice(_ id: PaneID, title: String?, body: String) {
-        guard GCTConfig.current.notifications, let pane = panes[id] else { return }
+        guard GCTConfig.current.notifications, let pane = anyPane(id) else { return }
         guard !notices.isReplaying(id) else { return }
 
-        // Only the session on screen can be watched.
-        let watching = cur === viewedCanvas && NSApp.isActive
-            && window?.isKeyWindow == true && focusedID == id
+        // Only the session on screen can be watched, or a HUD with the keyboard.
+        let focused = hud.focusedID == id || (cur === viewedCanvas && focusedID == id)
+        let watching = NSApp.isActive && window?.isKeyWindow == true && focused
         guard !watching, !notices.isRepeat(id, body) else { return }
 
         pane.hasNotice = true
@@ -149,14 +154,14 @@ extension CanvasView {
     }
 
     func clearNotice(_ id: PaneID) {
-        guard let pane = panes[id], pane.hasNotice else { return }
+        guard let pane = anyPane(id), pane.hasNotice else { return }
         pane.hasNotice = false
         notifier.clear(pane: id)
     }
 
     // A program reporting it needs you, finished, or broke (OSC 7501).
     func noticeStatus(_ id: PaneID, from old: ProgramState?) {
-        guard let new = panes[id]?.programStatus?.state, new != old else { return }
+        guard let new = anyPane(id)?.programStatus?.state, new != old else { return }
 
         switch new {
         case .blocked: postNotice(id, title: nil, body: "Needs your input")

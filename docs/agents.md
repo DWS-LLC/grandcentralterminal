@@ -12,6 +12,11 @@ can still read it back. The full agent guide is `gctd agent show`.
 ```sh
 gctd open name=build size=640,360 cmd="make -j8"   # pane around the working one, prints id
 gctd open name=log size=900,640 cmd="tail -f x.log"   # sized for the job
+gctd open name=tests side=right size=50%,100% cmd="pytest -q"   # which edge of the caller, and a share of it
+gctd open --keep-open name=t size=640,360 cmd="make test"   # stays (dimmed) after it ends, so dump still works
+gctd open name=mon hud=top-left size=340,120 cmd="..."   # docked to the screen: a HUD (see below)
+gctd hud $ID on|off [corner=..] [size=w,h]   # dock an existing pane, or send it back to the canvas
+gctd open name=db host=prod size=640,360   # runs on a [host.prod] peer
 gctd list [--json]                    # panes + groups; --json is the stable form
 gctd inspect [$ID] [--json]           # one pane in full (default: the caller)
 gctd hosts                            # peers this daemon dials, up or down
@@ -32,6 +37,9 @@ gctd ungroup $GROUP                   # dissolve a group (panes survive)
 gctd focus $ID                        # focus + center on the canvas
 gctd camera $ID zoom=0.4 dur=3        # glide to a pane (or x= y=) at a zoom
 gctd do fit-all [$ID] [dur=4]         # run any keybind action, focusing $ID first
+gctd font +2                          # terminal text size, every pane (or one); -N, reset
+gctd session prod                     # show a machine's canvas (local, or a [host.<name>])
+gctd lua script.lua                   # Lua scripts: events, timers, panes (docs/scripting.md)
 gctd close $ID
 ```
 
@@ -46,9 +54,29 @@ name or prefix that matches several panes changes nothing: the candidates are
 listed and the exit status is 3. `dump` reads the daemon's 8 MiB VT ring read-only, so poll it
 to follow a task; `--strip-ansi` scrubs escapes. `cmd=` runs through the login
 shell (real syntax: `&&`, pipes, quotes) and the pane exits when the command
-does (`; exec zsh` keeps it open). `size=w,h` (world points) resizes the new
-pane but keeps it around the caller: `480,240` for builds and servers,
-`900,640` for log tails.
+does (`; exec zsh` keeps it open). `size=w,h` (world points) is required from a
+pane, or `rect=`: the caller's own size is never the default, so size it for
+the job: `480,240` for builds and servers, `900,640` for log tails.
+`size=33%,100%` is a share of the caller, and `side=` picks its edge.
+
+### HUDs
+
+A HUD is a pane docked to the screen instead of the canvas: the camera never
+moves or zooms it, and it stays up across sessions. Agents use one for a small
+stat monitor, a chart or a log watcher the user glances at while working.
+
+```sh
+gctd open name=errors hud=bottom-left size=560,160 \
+  cmd="tail -F app.log | grep --line-buffered -E 'ERROR|WARN'"
+```
+
+`hud=` takes a corner (`top-left`, `bottom-left`, `top-right`, `bottom-right`);
+`dx=` and `dy=` set the gap from it (default 16). `size=w,h` is screen points,
+titlebar included, at least `160,120`; `%`, `side=`, `rect=` and `group=` are
+refused. A HUD never takes focus. `⌘⇧F` locks the focused pane to the screen
+(and releases a focused HUD), and `⌘⇧O` hides or shows every HUD. `gctd list
+--json` carries each one's `hud` corner, insets and size. `gctd agent show` has
+tested recipes for stats, log watchers and sparkline charts.
 
 ### Scripting
 

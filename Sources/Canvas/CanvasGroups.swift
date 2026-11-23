@@ -242,6 +242,11 @@ extension CanvasView {
     // Close keybind with a staged selection: close every selected pane
     // when the focused pane is part of it, else just the focused pane.
     func closeSelectedOrFocused() {
+        // A HUD with the keyboard is what close means, not the world pane behind it.
+        if let hudID = hud.focusedID {
+            closePane(hudID)
+            return
+        }
         if let f = focusedID, selectedIDs.contains(f), selectedIDs.count >= 2 {
             closeSelection()
             return

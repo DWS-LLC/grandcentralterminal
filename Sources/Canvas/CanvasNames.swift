@@ -32,7 +32,7 @@ extension CanvasView {
     func refreshAutoNames() {
         var byHost = [String: [AutoName.Pane]]()
 
-        for pane in panes.values {
+        for pane in Array(panes.values) + hud.all {
             let m = pane.meta
             let auto = AutoName.Pane(
                 id: m.id, cwd: m.cwd, proc: m.proc, title: pane.reportedTitle,
@@ -53,7 +53,7 @@ extension CanvasView {
         for (host, group) in byHost {
             let home = host == "local" ? NSHomeDirectory() : ""
             for (id, name) in AutoName.names(group, home: home) {
-                panes[id]?.autoName = name
+                anyPane(id)?.autoName = name
             }
         }
     }

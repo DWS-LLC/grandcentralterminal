@@ -8,6 +8,8 @@ final class CanvasView: NSView {
     // MARK: State
 
     let worldView = NSView(frame: .zero)
+    // Panes locked to the screen, every session's, above the camera world.
+    let hud = HudLayer(frame: .zero)
     private(set) var camera = Camera()
     // "Focus zoom" (cmd+z): the pane leaves the camera plane and fills
     // the viewport as a SHARP local fullscreen — the ghostty surface
@@ -49,9 +51,40 @@ final class CanvasView: NSView {
     }
 
     // Where a camera fit lands `content` (screen points): the viewport
-    // above a bottom bar, minus the strip a PiP window covers.
+    // above a bottom bar, minus what sits on top of it (a PiP window, HUDs).
     private func fitRect(for content: CGSize) -> CGRect {
-        PictureInPicture.freeRect(in: fitViewport, for: content, view: self)
+        freeRect(in: fitViewport, for: content, kind: .camera)
+    }
+
+    // A camera move keeps clear of what covers the view; a pane zoom fills
+    // a rect, so it has its own switches (pip-aware-zoom, hud-aware-zoom).
+    private enum FitKind {
+        case camera
+        case zoom
+    }
+
+    private func fitObstacles(_ kind: FitKind) -> [CGRect] {
+        let cfg = GCTConfig.current
+        var out = [CGRect]()
+        if cfg.pipAware, kind == .camera || cfg.pipAwareZoom,
+           let pip = PictureInPicture.rect(in: self) {
+            out.append(pip)
+        }
+        if kind == .camera ? cfg.hudAware : cfg.hudAwareZoom {
+            out += hud.occupied
+        }
+        return out
+    }
+
+    // `area` minus the obstacles, as the one rect `content` fits in best.
+    private func freeRect(in area: CGRect, for content: CGSize, kind: FitKind) -> CGRect {
+        let obstacles = fitObstacles(kind)
+        guard !obstacles.isEmpty else { return area }
+
+        let free = FreeSpace.rect(in: NSRectOverlap.from(area),
+                                  avoiding: obstacles.map(NSRectOverlap.from),
+                                  for: Extent(w: content.width, h: content.height))
+        return NSRectOverlap.to(free)
     }
 
     // The viewport above a bottom bar, before any PiP is dodged.
@@ -238,7 +271,10 @@ final class CanvasView: NSView {
     // for its trail half.
     private var pendingLeadSurrogate: LeadSurrogate?
 
-    private var focusedHost: SurfaceHost? { focusedID.flatMap { panes[$0]?.host } }
+    // A focused HUD has the keyboard, whatever session is on screen.
+    private var focusedHost: SurfaceHost? {
+        hud.focusedHost ?? focusedID.flatMap { panes[$0]?.host }
+    }
 
     // Pane under the cursor at the last mouseMoved.
     private var hoverID: PaneID?
@@ -264,6 +300,8 @@ final class CanvasView: NSView {
     func parkViewed() {
         exitZoomRestore()
         dropComposition()
+        // HUDs stay up across the switch; the keyboard goes back to the world.
+        blurHud()
         drag = .none
         hoverID = nil
         if linkPane != nil {
@@ -323,6 +361,8 @@ final class CanvasView: NSView {
         addSubview(worldView)
         worldView.frame = bounds
         worldView.autoresizingMask = [.width, .height]
+        hud.viewport = { [weak self] in self?.fitViewport ?? .zero }
+        setupHud()
         fill.frame = bounds
         addSubview(fill, positioned: .below, relativeTo: worldView)
         window?.acceptsMouseMovedEvents = true
@@ -366,6 +406,7 @@ final class CanvasView: NSView {
         // Border width is theme state: applyChrome relayouts before
         // repainting, then the surface follows the inset terminal frame.
         for pane in panes.values { pane.applyChrome(); pane.syncSurfaceSize() }
+        hud.applyTheme(scheme)
 
         // Group headroom follows the title font (see PaneView.titleBarHeight).
         GroupGeometry.titleClearance = Double(PaneView.titleBarHeight)
@@ -529,6 +570,7 @@ final class CanvasView: NSView {
         super.layout()
         syncFill()
         layoutStatusBar()
+        hud.relayout()
     }
 
     // MARK: Window snapping (helpers; drag call sites below)
@@ -1052,6 +1094,7 @@ final class CanvasView: NSView {
         let windowVisible = (window?.isVisible ?? false) && !(window?.isMiniaturized ?? false)
         let viewBounds = bounds
         backgroundShader?.isPaused = !windowVisible
+        hud.refreshOcclusion(windowVisible: windowVisible)
         // A parked session stays occluded; only the viewed one is tested.
         for pane in viewedCanvas.panes.values {
             guard let host = pane.host else { continue }
@@ -1123,6 +1166,11 @@ final class CanvasView: NSView {
     // Toggle float on the focused pane. Daemon owns the flag (persisted
     // + broadcast via paneMeta); restack locally for instant feedback.
     func toggleFloating() {
+        // A focused HUD is already as floating as it gets: float lets it go.
+        if hud.focusedID != nil {
+            toggleHud()
+            return
+        }
         guard let id = focusedID, let pane = panes[id] else { return }
         let next = !pane.meta.floating
         var meta = pane.meta
@@ -1158,6 +1206,7 @@ final class CanvasView: NSView {
             return
         }
 
+        blurHud()
         clearNotice(id)
         // An explicit focus move exits a pane zoom: restore the zoomed
         // pane's frame + camera before going somewhere new.
@@ -1173,6 +1222,35 @@ final class CanvasView: NSView {
         refreshDim()
     }
 
+    // A HUD takes the keyboard. The viewed session's focused pane keeps its
+    // place but lets go of the cursor: one surface has it at a time.
+    func focusHud(_ id: PaneID) {
+        guard hud.pane(id) != nil, hud.focusedID != id else { return }
+
+        if hud.focusedID == nil,
+           let wid = viewedCanvas.focusedID, let world = viewedCanvas.panes[wid] {
+            world.isFocused = false
+            world.host?.setFocus(false)
+        }
+        dropComposition()
+        hud.focus(id)
+        clearNotice(id)
+        if !overlayOpen { window?.makeFirstResponder(self) }
+        refreshDim()
+    }
+
+    // The keyboard goes back to the world pane the HUD took it from.
+    func blurHud() {
+        guard hud.focusedID != nil else { return }
+
+        dropComposition()
+        hud.blur()
+        guard let wid = viewedCanvas.focusedID, let world = viewedCanvas.panes[wid] else { return }
+
+        world.isFocused = true
+        world.host?.setFocus(true)
+    }
+
     // MARK: Mouse
     // A press that moved focus to another pane; the camera follows on
     // release if it stayed a click (never mid-drag: the camera moving
@@ -1185,6 +1263,8 @@ final class CanvasView: NSView {
         closeOverlays()
         window?.makeFirstResponder(self)
         pendingClickFocus = nil
+        if hud.mouseDown(event, at: viewPoint(event)) == .taken { return }
+
         let world = worldPoint(event)
         // Cables sit under the panes: a pane hit wins, then ties and cables.
         if topPane(at: world, grab: camera.screenToWorldDistance(5)) == nil,
@@ -1308,6 +1388,7 @@ final class CanvasView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if hud.mouseDragged(event, at: viewPoint(event)) == .taken { return }
         if cableMouseDragged(worldPoint(event)) { return }
         // Opt-drag armed on empty space: past the click threshold it
         // becomes a drag-to-create (world-space rect + size pill).
@@ -1745,6 +1826,7 @@ final class CanvasView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if hud.mouseUp(event, at: viewPoint(event)) == .taken { return }
         if cableMouseUp() { return }
         defer { pendingClickFocus = nil }
         if case .control(let id, let control) = drag {
@@ -1852,6 +1934,8 @@ final class CanvasView: NSView {
     override func rightMouseDown(with event: NSEvent) {
         closeOverlays()
         window?.makeFirstResponder(self)
+        if hud.rightMouseDown(event, at: viewPoint(event)) == .taken { return }
+
         let world = worldPoint(event)
         if let pane = topPane(at: world) {
             // Titlebar right-click: pane/group membership menu (the
@@ -1888,6 +1972,8 @@ final class CanvasView: NSView {
     }
 
     override func rightMouseDragged(with event: NSEvent) {
+        if hud.mouseDragged(event, at: viewPoint(event)) == .taken { return }
+
         // Rubber-band follows the right drag (started on empty space).
         if case .select(let anchor) = drag {
             selectionBand = (anchor: anchor, current: worldPoint(event))
@@ -1926,6 +2012,8 @@ final class CanvasView: NSView {
     }
 
     override func rightMouseUp(with event: NSEvent) {
+        if hud.mouseUp(event, at: viewPoint(event)) == .taken { return }
+
         let world = worldPoint(event)
         // Release of a terminal right-click: forward the release.
         if case .surfaceClick(let id, let button) = drag,
@@ -2385,6 +2473,11 @@ final class CanvasView: NSView {
         // focus it left when the cursor moves onto another pane/empty.
         let world = worldPoint(event)
         let mods = GhosttyMods(event.modifierFlags)
+        if hud.mouseMoved(at: viewPoint(event), mods: mods) == .taken {
+            dropWorldHover(mods)
+            return
+        }
+
         let hovered = topPane(at: world)
         if GCTConfig.current.focusFollowsMouse, let h = hovered,
            h.id != focusedID, !isResizingOrMoving, !overlayOpen {
@@ -2411,6 +2504,18 @@ final class CanvasView: NSView {
             h.setControlHover(h.controlHover(at: world, camera: camera.scale))
         }
         hoverID = hovered?.id
+    }
+
+    // The cursor is over a HUD: the world pane beneath it hears nothing.
+    private func dropWorldHover(_ mods: ghostty_input_mods_e) {
+        if let id = focusedID, let pane = panes[id] {
+            pane.host?.mousePos(x: -1, y: -1, mods: mods)
+        }
+        if let id = hoverID, let pane = panes[id] {
+            pane.host?.mousePos(x: -1, y: -1, mods: mods)
+            pane.setControlHover(.away)
+        }
+        hoverID = nil
     }
 
     // Re-run ghostty's link lookup under the cursor with fresh mods. It
@@ -2465,6 +2570,7 @@ final class CanvasView: NSView {
         // same path, giving inertial pan for free.
         // Shape mirrors Ghostty's own SurfaceView: raw deltas (2x for
         // precise devices), precision+momentum packed into scroll mods.
+        if hud.scroll(event, at: viewPoint(event)) == .taken { return }
         if GCTConfig.current.scrollOnTerminalHover {
             let world = worldPoint(event)
             // The gesture's first event picks the owner (terminal under
@@ -2553,7 +2659,7 @@ final class CanvasView: NSView {
     // Pinch: zoom anchored at the cursor. Per-event magnification is a
     // delta since the last event, so 1+m composes into the full gesture.
     override func magnify(with event: NSEvent) {
-        guard !isPaneZoomed else { return }
+        guard !isPaneZoomed, hud.pane(at: viewPoint(event)) == nil else { return }
         cancelCameraAnim()
         let p = viewPoint(event)
         camera.zoom(at: p, factor: 1 + event.magnification)
@@ -2565,6 +2671,8 @@ final class CanvasView: NSView {
     // when at/above it. Above 1.0 the terminal raster magnifies (soft);
     // per-pane cmd-+/- stays sharp. Exits a pane zoom first (same as fit).
     override func smartMagnify(with event: NSEvent) {
+        guard hud.pane(at: viewPoint(event)) == nil else { return }
+
         if isPaneZoomed { exitZoomThenFit(); return }
         if camera.scale >= 1.0 - 0.001 {
             fitAll()
@@ -2631,7 +2739,7 @@ final class CanvasView: NSView {
         .moveFocusRight, .openNewAbove, .openNewBelow, .openNewLeft,
         .openNewRight, .growAbove, .growBelow, .growLeft, .growRight,
         .shrinkAbove, .shrinkBelow, .shrinkLeft, .shrinkRight,
-        .cameraZoomPane, .moveWindowToSnap, .toggleFloating,
+        .cameraZoomPane, .moveWindowToSnap, .toggleFloating, .toggleHud,
     ]
 
     private func perform(_ action: GCTAction) {
@@ -2667,6 +2775,8 @@ final class CanvasView: NSView {
         case .ungroup:
             if let id = focusedID, let gid = groupOf(id) { ungroup(gid) }
         case .toggleFloating: toggleFloating()
+        case .toggleHud: toggleHud()
+        case .toggleHudVisible: toggleHudVisible()
         case .togglePaneSelection:
             if let id = focusedID { toggleSelected(id) }
         case .clearPaneSelection: clearSelection()
@@ -2819,7 +2929,7 @@ final class CanvasView: NSView {
 
     override func flagsChanged(with event: NSEvent) {
         relinkHovered(event)
-        guard let id = focusedID, let pane = panes[id], let host = pane.host else {
+        guard let host = focusedHost else {
             super.flagsChanged(with: event)
             return
         }
@@ -3053,14 +3163,14 @@ final class CanvasView: NSView {
     }
 
     private func pasteIntoFocused() {
-        guard let id = focusedID, let pane = panes[id] else { return }
+        guard let host = focusedHost else { return }
         let text = NSPasteboard.general.string(forType: .string) ?? ""
-        pane.host?.paste(text)
+        host.paste(text)
     }
 
     private func copyFromFocused() {
-        guard let id = focusedID, let pane = panes[id] else { return }
-        if let selection = pane.host?.copySelection() {
+        guard let host = focusedHost else { return }
+        if let selection = host.copySelection() {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(selection, forType: .string)
             return
@@ -3072,7 +3182,7 @@ final class CanvasView: NSView {
         let c = strdup("\u{03}")
         if let c { ev.text = UnsafePointer(c) }
         defer { free(c) }
-        _ = pane.host?.key(ev)
+        _ = host.key(ev)
     }
 
     // Push the current preedit (or clear it) to the focused surface so the
@@ -3268,6 +3378,11 @@ final class CanvasView: NSView {
         arrange.forget(id)
         notices.forget(id)
         autoNameRefresh.schedule()
+        if let gone = hud.pane(id) {
+            if markedHost === gone.host { dropComposition() }
+            tearDownHud(gone)
+            return
+        }
         guard let pane = panes[id] else { return }
         if markedHost === pane.host { dropComposition() }
         pane.host?.close()
@@ -3303,8 +3418,10 @@ final class CanvasView: NSView {
     enum PaneFocus { case focus, keep }
 
     func makePaneView(_ meta: PaneMeta, focus: PaneFocus = .focus) {
-        guard panes[meta.id] == nil else { return }
+        guard panes[meta.id] == nil, hud.pane(meta.id) == nil else { return }
         let pane = PaneView(meta: meta)
+        // A HUD's frame lands first: its surface is sized from it.
+        if let place = meta.hud { hud.seat(pane, at: place) }
         let scale = window?.backingScaleFactor
             ?? NSScreen.main?.backingScaleFactor ?? 2
         // cmd-+/- zoom lives per-surface: new panes inherit the focused
@@ -3325,7 +3442,7 @@ final class CanvasView: NSView {
             self?.arrange.noteInput(id)
             self?.clearNotice(id)
             guard let self, self.programStatus.noteInput(id) else { return }
-            self.panes[id]?.programStatus = self.programStatus.summary(for: id)
+            self.anyPane(id)?.programStatus = self.programStatus.summary(for: id)
         }
         pane.install(host: host)
         // Born at ghostty's default pixel size (~49 cols), which the resize
@@ -3335,6 +3452,10 @@ final class CanvasView: NSView {
         // Reports may have landed before this view existed (attach/restore).
         pane.programStatus = programStatus.summary(for: meta.id)
         refreshCellMetrics(host)
+        if meta.hud != nil {
+            finishHud(pane)
+            return
+        }
         applyPendingGridFixup(pane)
         panes[meta.id] = pane
         zOrder.append(meta.id)
@@ -3706,9 +3827,7 @@ final class CanvasView: NSView {
         let barH = statusBar?.superview != nil ? statusBar?.barHeight ?? 0 : 0
         let originY = GCTConfig.current.statusbarPosition == .bottom ? barH : 0
         var r = NSRect(origin: CGPoint(x: 0, y: originY), size: viewportSize)
-        if GCTConfig.current.pipAwareZoom {
-            r = PictureInPicture.freeRect(in: r, for: r.size, view: self)
-        }
+        r = freeRect(in: r, for: r.size, kind: .zoom)
         // Drop any vector-zoom scale first (grid held): the reflow below
         // would otherwise run at camera-zoom scale, e.g. cols / 2 at 2x.
         pane.syncRenderZoom(camera: 1)
@@ -3768,9 +3887,10 @@ final class CanvasView: NSView {
     }
 
     // Fit-all that lets panes use the bbox's empty corners next to a PiP
-    // window, not just the strip beside it. Nil without a PiP.
+    // window or HUDs, not just the strip beside them. Nil with neither.
     private func packedFit(of frames: [CGRect]) -> Camera? {
-        guard let pip = PictureInPicture.rect(in: self) else { return nil }
+        let holes = fitObstacles(.camera)
+        guard !holes.isEmpty else { return nil }
 
         let view = fitViewport
         let slack = (1 - Self.fitAllMargin) / 2
@@ -3780,7 +3900,7 @@ final class CanvasView: NSView {
 
         return FitSolver.fit(frames,
                              in: view.insetBy(dx: padX, dy: padY),
-                             keepOut: pip.insetBy(dx: -gap, dy: -gap),
+                             keepOut: holes.map { $0.insetBy(dx: -gap, dy: -gap) },
                              scales: Camera.minScale...Camera.maxScale)
     }
 
@@ -4161,7 +4281,8 @@ extension CanvasView: NSTextInputClient {
 
     func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
         guard let window,
-              let id = focusedID, let pane = panes[id], let host = pane.host,
+              let pane = hud.focusedID.flatMap({ hud.pane($0) }) ?? focusedID.flatMap({ panes[$0] }),
+              let host = pane.host,
               let pt = host.imePoint() else {
             return .zero
         }
@@ -4180,6 +4301,11 @@ extension CanvasView: NSTextInputClient {
         // ghostty coordinates are top-left origin; AppKit is bottom-left.
         let hostHeight = pane.surfaceHostView.bounds.height
         let viewRect = NSRect(x: x, y: hostHeight - y, width: w, height: max(h, 0))
+
+        // A HUD sits in view points: no camera to apply.
+        if pane.superview === hud {
+            return window.convertToScreen(convert(pane.surfaceHostView.convert(viewRect, to: self), to: nil))
+        }
 
         // View geometry ignores the camera sublayerTransform, so convert
         // host -> world with AppKit, then apply the camera by hand.

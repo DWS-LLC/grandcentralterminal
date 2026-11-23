@@ -111,6 +111,7 @@ final class ScriptOps {
         "pane.notify": { try self.notify($0) },
         "pane.focus": { try self.focus($0) },
         "pane.move": { try self.move($0) },
+        "pane.hud": { try self.hud($0) },
         "pane.wait": { try self.waitFor($0) },
         "group.create": { try self.createGroup($0) },
         "group.delete": { try self.deleteGroup($0) },
@@ -228,13 +229,14 @@ final class ScriptOps {
     }
 
     private func create(_ at: Spot, rect: Rect, name: String?, cmd: String?, cwd: String?,
-                        keepOpen: Bool) throws -> PaneID {
+                        keepOpen: Bool, hud: HudPlacement? = nil) throws -> PaneID {
         let reqID = UUID().uuidString
         let req = CreatePane(
             rect: rect, cwd: cwd ?? at.cwd, name: name, command: cmd,
             joinGroup: at.join, joinDirection: at.join == nil ? nil : (at.side ?? .right).rawValue,
             keepOpen: keepOpen,
-            parent: at.parent ?? (at.pinned ? nil : at.link), reqID: reqID, host: at.host)
+            parent: at.parent ?? (at.pinned ? nil : at.link), reqID: reqID, host: at.host,
+            hud: hud)
 
         let reply = try loop.request(.created(reqID)) { try self.session.send(.createPane, req) }
         guard let m: PaneCreated = reply?.decode() else { throw ScriptError("no reply from daemon") }
@@ -247,10 +249,67 @@ final class ScriptOps {
         if keepOpen { try needVersion(KeepOpenProtoVersion, "keep-open") }
         if keepOpen, a.raw["host"] != nil { throw ScriptError("keep_open runs the pane here; drop host") }
 
+        // hud docks the pane to the screen: no layout slot, so no side, rect or group.
+        let hud = try hudPlacement(a)
+        if hud != nil {
+            try needVersion(HudProtoVersion, "HUD panes")
+            if a.raw["side"] != nil || a.raw["rect"] != nil || a.raw["group"] != nil {
+                throw ScriptError("hud docks to the screen; drop side, rect and group")
+            }
+        }
+
         let at = try spot(a)
         let id = try create(at, rect: at.rect, name: try a.string("name"), cmd: try a.string("cmd"),
-                            cwd: nil, keepOpen: keepOpen)
+                            cwd: nil, keepOpen: keepOpen, hud: hud)
         return ["pane_id": id.description]
+    }
+
+    // {hud="top-left", size="w,h", dx=, dy=}: where a HUD docks, in screen
+    // points. Nil when no hud was asked for; size is then required.
+    private func hudPlacement(_ a: ScriptArgs, fallback: Extent? = nil) throws -> HudPlacement? {
+        guard let name = try a.string("hud") else { return nil }
+
+        guard let corner = HudCorner(name: name) else {
+            throw ScriptError("hud is top-left, top-right, bottom-left or bottom-right, got \(name)")
+        }
+
+        return try dock(a, corner: corner, fallback: fallback)
+    }
+
+    private func dock(_ a: ScriptArgs, corner: HudCorner, fallback: Extent?) throws -> HudPlacement {
+        var extent = fallback
+        if let s = try a.string("size") {
+            guard !s.contains("%") else { throw ScriptError("a HUD's size is w,h in screen points") }
+
+            extent = try size(s, caller: nil)
+        }
+        guard let extent else { throw ScriptError("a HUD needs size = \"w,h\" in screen points") }
+
+        return HudPlacement(corner: corner,
+                            dx: try a.double("dx") ?? HudPlacement.defaultInset,
+                            dy: try a.double("dy") ?? HudPlacement.defaultInset,
+                            w: extent.w, h: extent.h)
+    }
+
+    // gct.pane.hud{pane, on=true, corner, size, dx, dy}: dock a pane to the
+    // screen, or (on=false) send it back to the canvas where it was.
+    private func hud(_ a: ScriptArgs) throws -> Any? {
+        try needVersion(HudProtoVersion, "HUD panes")
+        let p = try pane(a)
+        let on = a.raw["on"] == nil ? true : try a.flag("on")
+        guard on else {
+            try loop.act { try self.session.send(.setHud, SetHud(id: p.id, hud: nil, rect: p.rect)) }
+            return [:] as [String: Any]
+        }
+
+        let name = try a.string("corner") ?? "top-left"
+        guard let corner = HudCorner(name: name) else {
+            throw ScriptError("corner is top-left, top-right, bottom-left or bottom-right, got \(name)")
+        }
+
+        let place = try dock(a, corner: corner, fallback: Extent(w: p.rect.w, h: p.rect.h))
+        try loop.act { try self.session.send(.setHud, SetHud(id: p.id, hud: place, rect: p.rect)) }
+        return [:] as [String: Any]
     }
 
     // MARK: Layouts
