@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-PIN="83fb95624b0439ee660c2679b43b38c8b63769cd"   # ghostty v1.4.0
+PIN="a3d8530d2fb3d4ccef551cd92f2267d2daa0c267"   # ghostty main (2026-11-30)
 
 if [ ! -d vendor/ghostty ]; then
   git clone --depth 1 https://github.com/ghostty-org/ghostty.git vendor/ghostty

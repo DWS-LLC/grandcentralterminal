@@ -81,8 +81,8 @@ enum GhosttyClipboard {
     static func read(
         _ ud: UnsafeMutableRawPointer?,
         _ location: ghostty_clipboard_e,
-        _ state: UnsafeMutableRawPointer?,
-        _ mimes: UnsafePointer<UnsafePointer<CChar>?>?,
+        _ state: UnsafeMutableRawPointer,
+        _ mimes: UnsafePointer<UnsafePointer<CChar>>?,
         _ count: Int,
         _ list: Bool
     ) -> ghostty_clipboard_read_result_e {
@@ -114,7 +114,7 @@ enum GhosttyClipboard {
     static func confirm(
         _ ud: UnsafeMutableRawPointer?,
         _ confirm: UnsafePointer<ghostty_clipboard_confirm_s>?,
-        _ state: UnsafeMutableRawPointer?,
+        _ state: UnsafeMutableRawPointer,
         _ request: ghostty_clipboard_request_e
     ) {
         guard let host = host(ud), let surface = host.surfaceIfOpen() else { return }
@@ -205,7 +205,7 @@ enum GhosttyClipboard {
 
     // Requested MIME types, de-duplicated, order kept.
     private static func requested(
-        _ mimes: UnsafePointer<UnsafePointer<CChar>?>?,
+        _ mimes: UnsafePointer<UnsafePointer<CChar>>?,
         _ count: Int
     ) -> [String] {
         var seen = Set<String>()
@@ -213,12 +213,12 @@ enum GhosttyClipboard {
     }
 
     private static func mimeList(
-        _ mimes: UnsafePointer<UnsafePointer<CChar>?>?,
+        _ mimes: UnsafePointer<UnsafePointer<CChar>>?,
         _ count: Int
     ) -> [String] {
         guard let mimes else { return [] }
-        return (0..<count).compactMap { i in
-            mimes[i].map { String(cString: $0) }
+        return (0..<count).map { i in
+            String(cString: mimes[i])
         }
     }
 
@@ -227,19 +227,17 @@ enum GhosttyClipboard {
         _ count: Int
     ) -> [Rep] {
         guard let contents else { return [] }
-        return (0..<count).compactMap { i in
+        return (0..<count).map { i in
             let c = contents[i]
-            guard let mime = c.mime else { return nil }
-
-            let data = c.data.map { Data(bytes: $0, count: c.len) } ?? Data()
-            return Rep(mime: String(cString: mime), data: data)
+            let data = Data(bytes: c.data, count: c.len)
+            return Rep(mime: String(cString: c.mime), data: data)
         }
     }
 
     // Hand the core a copy in C memory; it only borrows for the call.
     private static func complete(
         _ surface: UnsafeMutableRawPointer,
-        _ state: UnsafeMutableRawPointer?,
+        _ state: UnsafeMutableRawPointer,
         _ reps: [Rep],
         _ available: [String],
         _ consent: Consent
@@ -263,7 +261,7 @@ enum GhosttyClipboard {
                 data: UnsafePointer(buf.assumingMemoryBound(to: CChar.self)),
                 len: rep.data.count)
         }
-        let cAvailable = available.map { Optional(cString($0)) }
+        let cAvailable = available.map { cString($0) }
 
         cReps.withUnsafeBufferPointer { contents in
             cAvailable.withUnsafeBufferPointer { avail in

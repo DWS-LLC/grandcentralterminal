@@ -146,6 +146,19 @@ restart it respawns shells in their recorded cwd and rects and restores groups
 (members pruned to live panes). Scrollback lives with the daemon (8 MiB ring
 per pane) and replays on attach.
 
+Programs can ask to come back after a restart with the Program Resume
+Protocol (OSC 7577, [spec](https://www.superlogical.com/rex/docs/build/program-resume)).
+A program that finds `OSC7577_TOKEN` in its environment sends a report with its
+resume `argv` (and `cwd`), signed with that token. The daemon keeps one record
+per pane, in `state.json` (0600), and on restart runs the program in place of
+the shell: `exec` through the login shell, so its startup files run first and
+the arguments are never parsed as shell source. The record goes when the program
+sends `clear`, when it reports something refused, or when its pid has been gone
+for two seconds. Restored programs are new processes and must report again.
+Root never gets a token (the protocol is off), and a `cwd` that no longer
+exists means no resume. Unlike the spec's preference, a restored command is the
+pane's first process, not a job of the shell, so it ends the pane when it exits.
+
 `⌘Q` quits the canvas; panes keep running. The Dock menu's "Quit Daemon" kills
 every terminal. A Dock click re-summons a doom-hidden window.
 

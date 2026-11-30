@@ -107,7 +107,22 @@ final class Server {
                 }
                 continue
             }
-            let pane = Pane(meta: fresh, command: nil)
+            // The record's directory must still exist when it sent `cwd`;
+            // otherwise (or with no record) the pane gets a plain shell.
+            let record = saved.resumes.first { $0.pane == fresh.id }
+            var resume: [String]?
+            if let record {
+                if ResumeProcess.isDirectory(record.cwd) {
+                    fresh.cwd = record.cwd
+                    resume = record.argv
+                } else if !record.cwdKeyed {
+                    // No directory was sent: a new shell's start directory.
+                    resume = record.argv
+                }
+            }
+            // The resumed program is a new process; the record is spent
+            // and it must report again if it wants one.
+            let pane = Pane(meta: fresh, command: nil, resume: resume)
             do {
                 try pane.spawn(cols: 80, rows: 24)
             } catch {
@@ -847,7 +862,8 @@ final class Server {
                    proxies: panes.values.compactMap { pane in
                        guard let proxy = pane as? RemotePane, let remote = proxy.remoteID else { return nil }
                        return SavedProxy(pane: proxy.id, remote: remote)
-                   })
+                   },
+                   resumes: panes.values.filter { $0.keptSince == nil }.compactMap(\.resume))
     }
 
     // makeGroupLocked's fallout, broadcast once the lock drops.
@@ -1188,10 +1204,13 @@ final class Server {
     }
 
     private func fanOut(pane: Pane, data: Data) {
+        // Only the pane's reader thread feeds its scanner, outside the lock.
+        let reports = pane.resumeToken == nil ? [] : pane.resumeScanner.feed(data)
         // Ring append and target pick share the lock with attach's
         // snapshot: each chunk is either replayed or sent live, never both.
         lock.lock()
         pane.ring.append(data)
+        for body in reports { applyResumeLocked(pane, body) }
         var targets = [Remote]()
         // Guest bytes go to the owning peer's link, session bytes to UI clients.
         let audience = pane.meta.guestOf == nil ? remotes : peerRemotes
@@ -1209,6 +1228,55 @@ final class Server {
         for r in targets {
             _ = r.conn.sendData(tag: .outputPane, paneID: pane.id, data: data)
         }
+    }
+
+    // A program's OSC 7577 report, verified against the pane's token (see
+    // ProgramResume). Callers hold the server lock.
+    private func applyResumeLocked(_ pane: Pane, _ body: [UInt8]) {
+        guard let token = pane.resumeToken else { return }
+        let now = Int64(Date().timeIntervalSince1970)
+        switch ProgramResume.verify(body, token: token, now: now, lastTime: { pane.resumeLastTime[$0] }) {
+        case .ignore:
+            return
+        case .reject(let pid):
+            // Refused: the command changed, so the owner's old one must not run.
+            if let pid, pane.resume?.owner == pid {
+                pane.resume = nil
+                scheduleSaveLocked()
+            }
+        case .accept(let report):
+            // A pid that is no longer running cannot own a record.
+            guard kill(report.pid, 0) == 0 else { return }
+            pane.resumeLastTime[report.pid] = report.time
+            guard let argv = report.argv else {
+                if pane.resume?.owner == report.pid {
+                    pane.resume = nil
+                    scheduleSaveLocked()
+                }
+                return
+            }
+            // Last write wins: one record per pane.
+            pane.resume = ResumeRecord(
+                pane: pane.id, owner: report.pid, argv: argv,
+                cwd: report.cwd ?? ResumeProcess.cwd(of: report.pid) ?? pane.meta.cwd,
+                cwdKeyed: report.cwd != nil)
+            scheduleSaveLocked()
+        }
+    }
+
+    // Drops the pane's record once its owner has been gone past the grace.
+    // True when it dropped one. Callers hold the server lock.
+    private func expireResumeOwnerLocked(_ pane: Pane) -> Bool {
+        guard let owner = pane.resume?.owner else { return false }
+        if kill(owner, 0) == 0 {
+            pane.resumeOwnerExited = nil
+            return false
+        }
+        let exited = pane.resumeOwnerExited ?? Date()
+        pane.resumeOwnerExited = exited
+        guard Date().timeIntervalSince(exited) > ResumeGrace.ownerExit else { return false }
+        pane.resume = nil
+        return true
     }
 
     // Drop a pane from the layout, hang it up and tell every client. One
@@ -1342,6 +1410,9 @@ final class Server {
                     changed = true
                 }
                 if pane.pollContext() { changed = true }
+                // A record whose owner is gone cannot be resumed. Owners that
+                // exited just now still count (see ResumeGrace).
+                if pane.resume != nil, expireResumeOwnerLocked(pane) { dirty = true }
 
                 if changed {
                     dirty = true

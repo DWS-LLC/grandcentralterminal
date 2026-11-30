@@ -22,7 +22,7 @@ running `gctd` in place. `swift build -c release` is safe.
 ## Layout
 
 ```
-vendor/ghostty/          ghostty @ a4aacd91 + patches/libghostty-external-io.patch
+vendor/ghostty/          ghostty @ a3d8530d + patches/libghostty-external-io.patch
 patches/                 the external-IO delta (see patches/README.md)
 Sources/Common/          wire protocol + framed socket connection (unix + TCP)
 Sources/Daemon/          gctd: PTYs, panes, scrollback, persistence

@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.21.0
+
+### Added
+- Program resume (OSC 7577, the [Rex program resume protocol](https://www.superlogical.com/rex/docs/build/program-resume)): a program that reports its resume command gets it run again in its pane when the daemon restarts, in the login shell's environment. Each pane gets its own `OSC7577_TOKEN`; reports without a valid mac are ignored, and records go on `clear`, on a refused report, or when the owner's pid is gone. Records are kept in `state.json` (now 0600). Root runs no protocol. See docs/usage.md.
+
+### Changed
+- libghostty is pinned to upstream main at a3d8530 (was v1.4.0) with the external-IO patch rebased; built with zig 0.17.0.
+
 ## v0.20.0
 
 ### Added

@@ -1,8 +1,8 @@
 diff --git a/include/ghostty.h b/include/ghostty.h
-index 9a12b9cad..a585c4748 100644
+index 439195c..dd1f04b 100644
 --- a/include/ghostty.h
 +++ b/include/ghostty.h
-@@ -505,6 +505,18 @@ typedef enum {
+@@ -521,6 +521,18 @@ typedef enum {
    GHOSTTY_SURFACE_CONTEXT_SPLIT = 2,
  } ghostty_surface_context_e;
  
@@ -21,8 +21,8 @@ index 9a12b9cad..a585c4748 100644
  typedef struct {
    ghostty_platform_e platform_tag;
    ghostty_platform_u platform;
-@@ -518,6 +530,9 @@ typedef struct {
-   const char* initial_input;
+@@ -534,6 +546,9 @@ typedef struct {
+   const char* GHOSTTY_NULLABLE initial_input;
    bool wait_after_command;
    ghostty_surface_context_e context;
 +  ghostty_backend_type_e backend_type;          // Backend type (exec or external)
@@ -31,7 +31,7 @@ index 9a12b9cad..a585c4748 100644
  } ghostty_surface_config_s;
  
  typedef struct {
-@@ -1189,6 +1204,7 @@ GHOSTTY_API void ghostty_surface_draw(ghostty_surface_t);
+@@ -1215,6 +1230,7 @@ GHOSTTY_API void ghostty_surface_draw(ghostty_surface_t);
  GHOSTTY_API void ghostty_surface_set_content_scale(ghostty_surface_t, double, double);
  GHOSTTY_API void ghostty_surface_set_focus(ghostty_surface_t, bool);
  GHOSTTY_API void ghostty_surface_set_occlusion(ghostty_surface_t, bool);
@@ -39,16 +39,16 @@ index 9a12b9cad..a585c4748 100644
  GHOSTTY_API void ghostty_surface_set_size(ghostty_surface_t, uint32_t, uint32_t);
  GHOSTTY_API ghostty_surface_size_s ghostty_surface_size(ghostty_surface_t);
  GHOSTTY_API uint64_t ghostty_surface_foreground_pid(ghostty_surface_t);
-@@ -1203,6 +1219,7 @@ GHOSTTY_API bool ghostty_surface_key_is_binding(ghostty_surface_t,
-                                                    ghostty_binding_flags_e*);
+@@ -1229,6 +1245,7 @@ GHOSTTY_API bool ghostty_surface_key_is_binding(ghostty_surface_t,
+                                                    ghostty_binding_flags_e* GHOSTTY_NULLABLE);
  GHOSTTY_API void ghostty_surface_text(ghostty_surface_t, const char*, uintptr_t);
  GHOSTTY_API void ghostty_surface_paste_text(ghostty_surface_t, const char*, uintptr_t);
 +GHOSTTY_API void ghostty_surface_write_output(ghostty_surface_t, const char*, uintptr_t);
- GHOSTTY_API void ghostty_surface_preedit(ghostty_surface_t, const char*, uintptr_t);
+ GHOSTTY_API void ghostty_surface_preedit(ghostty_surface_t, const char* GHOSTTY_NULLABLE, uintptr_t);
  GHOSTTY_API bool ghostty_surface_mouse_captured(ghostty_surface_t);
  GHOSTTY_API bool ghostty_surface_mouse_button(ghostty_surface_t,
 diff --git a/src/Surface.zig b/src/Surface.zig
-index 369bb2399..2e2d14062 100644
+index eaa9cc3..02fa44a 100644
 --- a/src/Surface.zig
 +++ b/src/Surface.zig
 @@ -141,6 +141,9 @@ inspector: ?*inspectorpkg.Inspector = null,
@@ -173,7 +173,7 @@ index 369bb2399..2e2d14062 100644
      });
      const runtime_str = try alloc.print("{d} ms", .{info.runtime_ms});
  
-@@ -2513,7 +2535,7 @@ fn setCellSize(self: *Surface, size: rendererpkg.CellSize) !void {
+@@ -2515,7 +2537,7 @@ fn setCellSize(self: *Surface, size: rendererpkg.CellSize) !void {
      self.balancePaddingIfNeeded();
  
      // Notify the terminal
@@ -182,7 +182,7 @@ index 369bb2399..2e2d14062 100644
  
      // Update our terminal default size if necessary.
      self.recomputeInitialSize() catch |err| {
-@@ -2635,7 +2657,7 @@ fn resize(self: *Surface, size: rendererpkg.ScreenSize) !void {
+@@ -2637,7 +2659,7 @@ fn resize(self: *Surface, size: rendererpkg.ScreenSize) !void {
      }
  
      // Mail the IO thread
@@ -191,7 +191,7 @@ index 369bb2399..2e2d14062 100644
  
      // Mail the render thread so it updates its padding and screen size.
      _ = self.renderer_thread.mailbox.push(
-@@ -2648,6 +2670,24 @@ fn resize(self: *Surface, size: rendererpkg.ScreenSize) !void {
+@@ -2650,6 +2672,24 @@ fn resize(self: *Surface, size: rendererpkg.ScreenSize) !void {
      };
  }
  
@@ -217,7 +217,7 @@ index 369bb2399..2e2d14062 100644
  fn balancePaddingIfNeeded(self: *Surface) void {
      if (self.config.window_padding_balance == .false) return;
 diff --git a/src/apprt/embedded.zig b/src/apprt/embedded.zig
-index 697f0a786..b0d6c03ab 100644
+index 548169b..05e8023 100644
 --- a/src/apprt/embedded.zig
 +++ b/src/apprt/embedded.zig
 @@ -16,6 +16,7 @@ const input = @import("../input.zig");
@@ -393,10 +393,10 @@ index 697f0a786..b0d6c03ab 100644
 +    }
 +
      /// Set the preedit text for the surface. This is used for IME
-     /// composition. If the length is 0, then the preedit text is cleared.
-     export fn ghostty_surface_preedit(
+     /// composition. If the pointer is null or the length is 0, then the
+     /// preedit text is cleared.
 diff --git a/src/termio.zig b/src/termio.zig
-index b16885109..f0dab45bb 100644
+index b168851..f0dab45 100644
 --- a/src/termio.zig
 +++ b/src/termio.zig
 @@ -23,6 +23,7 @@ const message = @import("termio/message.zig");
@@ -409,7 +409,7 @@ index b16885109..f0dab45bb 100644
  pub const Thread = @import("termio/Thread.zig");
 diff --git a/src/termio/External.zig b/src/termio/External.zig
 new file mode 100644
-index 000000000..3c26cbe6f
+index 0000000..3c26cbe
 --- /dev/null
 +++ b/src/termio/External.zig
 @@ -0,0 +1,255 @@
@@ -669,7 +669,7 @@ index 000000000..3c26cbe6f
 +    }
 +};
 diff --git a/src/termio/Termio.zig b/src/termio/Termio.zig
-index 49bd6e0cd..9b11c3734 100644
+index 49bd6e0..9b11c37 100644
 --- a/src/termio/Termio.zig
 +++ b/src/termio/Termio.zig
 @@ -526,7 +526,6 @@ pub fn resize(
@@ -693,7 +693,7 @@ index 49bd6e0cd..9b11c3734 100644
          // Hold the same lock used by processOutput before notifying it, so
          // its redraw cannot be parsed against the old terminal dimensions.
 diff --git a/src/termio/backend.zig b/src/termio/backend.zig
-index c29009acb..c203f89aa 100644
+index c29009a..c203f89 100644
 --- a/src/termio/backend.zig
 +++ b/src/termio/backend.zig
 @@ -11,28 +11,35 @@ const ProcessInfo = @import("../pty.zig").ProcessInfo;

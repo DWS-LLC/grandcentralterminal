@@ -53,13 +53,12 @@ final class SurfaceHost: @unchecked Sendable {
         cfg.font_size = fontSize
         cfg.backend_type = GHOSTTY_BACKEND_EXTERNAL
         cfg.write_callback = { surface, data, len in
-            guard let surface, let data, len > 0,
-                  let host = SurfaceHost.from(surface) else { return }
+            guard len > 0, let host = SurfaceHost.from(surface) else { return }
             let bytes = Data(bytes: data, count: Int(len))  // copy before hops
             host.connSend?(host.paneID, bytes)
         }
         cfg.resize_callback = { surface, _, _, _, _ in
-            guard let surface, let host = SurfaceHost.from(surface) else { return }
+            guard let host = SurfaceHost.from(surface) else { return }
             DispatchQueue.main.async {
                 host.reportIfMoved()
             }
@@ -67,6 +66,7 @@ final class SurfaceHost: @unchecked Sendable {
 
         // ghostty_surface_new is main-thread only.
         assert(Thread.isMainThread)
+        guard let app else { fatalError("ghostty app missing") }
         surfaceStore = ghostty_surface_new(app, &cfg)
         guard surfaceStore != nil else {
             fatalError("ghostty_surface_new failed")

@@ -63,38 +63,41 @@ final class GhosttyApp: @unchecked Sendable {
     init(delegate: any GhosttyAppDelegate) {
         self.delegate = delegate
 
-        _ = ghostty_init(0, nil)
+        var argv: [UnsafeMutablePointer<CChar>?] = [nil]
+        _ = ghostty_init(0, &argv)
 
         let cfg = GhosttyApp.loadConfig()
         config = UnsafeMutableRawPointer(cfg)
         colors = GhosttyApp.colors(of: cfg)
 
-        var runtime = ghostty_runtime_config_s()
-        runtime.userdata = Unmanaged.passUnretained(self).toOpaque()
-        runtime.supports_selection_clipboard = false
-        runtime.wakeup_cb = { ud in
-            let me = Unmanaged<GhosttyApp>.fromOpaque(ud!).takeUnretainedValue()
-            DispatchQueue.main.async { me.pump() }
-        }
-        runtime.action_cb = { app, target, action in
-            GhosttyApp.handleAction(app, target, action)
-        }
-        runtime.read_clipboard_cb = { ud, location, state, mimes, count, list in
-            GhosttyClipboard.read(ud, location, state, mimes, count, list)
-        }
-        runtime.confirm_read_clipboard_cb = { ud, confirm, state, request in
-            GhosttyClipboard.confirm(ud, confirm, state, request)
-        }
-        runtime.write_clipboard_cb = { ud, location, contents, count, confirm in
-            GhosttyClipboard.write(ud, location, contents, count, confirm)
-        }
-        runtime.close_surface_cb = { ud, confirmed in
-            // Surface userdata is the owning SurfaceHost.
-            let host = Unmanaged<SurfaceHost>.fromOpaque(ud!).takeUnretainedValue()
-            DispatchQueue.main.async {
-                host.delegate?.surfaceClose(host, confirmed: confirmed)
-            }
-        }
+        // Every field is non-null in the header now, so the runtime config
+        // is built whole rather than zero-initialized and filled in.
+        var runtime = ghostty_runtime_config_s(
+            userdata: Unmanaged.passUnretained(self).toOpaque(),
+            supports_selection_clipboard: false,
+            wakeup_cb: { ud in
+                let me = Unmanaged<GhosttyApp>.fromOpaque(ud!).takeUnretainedValue()
+                DispatchQueue.main.async { me.pump() }
+            },
+            action_cb: { app, target, action in
+                GhosttyApp.handleAction(app, target, action)
+            },
+            read_clipboard_cb: { ud, location, state, mimes, count, list in
+                GhosttyClipboard.read(ud, location, state, mimes, count, list)
+            },
+            confirm_read_clipboard_cb: { ud, confirm, state, request in
+                GhosttyClipboard.confirm(ud, confirm, state, request)
+            },
+            write_clipboard_cb: { ud, location, contents, count, confirm in
+                GhosttyClipboard.write(ud, location, contents, count, confirm)
+            },
+            close_surface_cb: { ud, confirmed in
+                // Surface userdata is the owning SurfaceHost.
+                let host = Unmanaged<SurfaceHost>.fromOpaque(ud!).takeUnretainedValue()
+                DispatchQueue.main.async {
+                    host.delegate?.surfaceClose(host, confirmed: confirmed)
+                }
+            })
 
         app = ghostty_app_new(&runtime, cfg)
         guard app != nil else {
@@ -110,8 +113,8 @@ final class GhosttyApp: @unchecked Sendable {
 
     // Base look first, then the user's own ghostty config wins on every
     // key it sets (config-file includes included below).
-    private static func loadConfig() -> ghostty_config_t? {
-        let cfg = ghostty_config_new()
+    private static func loadConfig() -> ghostty_config_t {
+        guard let cfg = ghostty_config_new() else { fatalError("ghostty_config_new failed") }
         ghostty_config_load_file(cfg, GhosttyApp.baseConfigPath())
         ghostty_config_load_default_files(cfg)
         ghostty_config_load_recursive_files(cfg)
@@ -122,16 +125,15 @@ final class GhosttyApp: @unchecked Sendable {
 
     // Keys the embedded ghostty rejected from the user's config (typos,
     // app-only options): surfaced so a "my setting does nothing" has an answer.
-    private static func logDiagnostics(_ cfg: ghostty_config_t?) {
+    private static func logDiagnostics(_ cfg: ghostty_config_t) {
         let count = ghostty_config_diagnostics_count(cfg)
         for i in 0..<count {
             let d = ghostty_config_get_diagnostic(cfg, i)
-            guard let msg = d.message else { continue }
-            NSLog("[gct] ghostty config: \(String(cString: msg))")
+            NSLog("[gct] ghostty config: \(String(cString: d.message))")
         }
     }
 
-    private static func colors(of cfg: ghostty_config_t?) -> GhosttyColors {
+    private static func colors(of cfg: ghostty_config_t) -> GhosttyColors {
         GhosttyColors(
             background: color("background", of: cfg),
             foreground: color("foreground", of: cfg),
@@ -143,7 +145,7 @@ final class GhosttyApp: @unchecked Sendable {
     private static let ansiCount = 16
 
     // The 16 ANSI colors of the finalized palette (theme included).
-    private static func palette(of cfg: ghostty_config_t?) -> [NSColor] {
+    private static func palette(of cfg: ghostty_config_t) -> [NSColor] {
         var p = ghostty_config_palette_s()
         let key = "palette"
         guard ghostty_config_get(cfg, &p, key, UInt(key.utf8.count)) else { return [] }
@@ -159,7 +161,7 @@ final class GhosttyApp: @unchecked Sendable {
     }
 
     // False from ghostty_config_get = unset optional key.
-    private static func color(_ key: String, of cfg: ghostty_config_t?) -> NSColor? {
+    private static func color(_ key: String, of cfg: ghostty_config_t) -> NSColor? {
         var color = ghostty_config_color_s()
         guard ghostty_config_get(cfg, &color, key, UInt(key.utf8.count)) else {
             return nil
@@ -229,7 +231,7 @@ final class GhosttyApp: @unchecked Sendable {
     // MARK: Actions from the core
 
     private static func handleAction(
-        _ app: ghostty_app_t?,
+        _ app: ghostty_app_t,
         _ target: ghostty_target_s,
         _ action: ghostty_action_s
     ) -> Bool {
@@ -245,23 +247,20 @@ final class GhosttyApp: @unchecked Sendable {
 
         switch action.tag {
         case GHOSTTY_ACTION_SET_TITLE, GHOSTTY_ACTION_SET_TAB_TITLE:
-            if let t = action.action.set_title.title {
-                host.delegate?.surfaceTitle(host, String(cString: t))
-            }
+            let t = action.action.set_title.title
+            host.delegate?.surfaceTitle(host, String(cString: t))
             return true
         case GHOSTTY_ACTION_PWD:
-            if let p = action.action.pwd.pwd {
-                host.delegate?.surfacePwd(host, String(cString: p))
-            }
+            host.delegate?.surfacePwd(host, String(cString: action.action.pwd.pwd))
             return true
         case GHOSTTY_ACTION_RING_BELL:
             host.delegate?.surfaceBell(host)
             return true
         case GHOSTTY_ACTION_DESKTOP_NOTIFICATION:
             let n = action.action.desktop_notification
-            let title = n.title.map { String(cString: $0) }
-            let body = n.body.map { String(cString: $0) } ?? ""
-            host.delegate?.surfaceNotify(host, title: title?.isEmpty == true ? nil : title, body: body)
+            let title = String(cString: n.title)
+            let body = String(cString: n.body)
+            host.delegate?.surfaceNotify(host, title: title.isEmpty ? nil : title, body: body)
             return true
         case GHOSTTY_ACTION_PROGRESS_REPORT:
             let r = action.action.progress_report
@@ -274,14 +273,14 @@ final class GhosttyApp: @unchecked Sendable {
         case GHOSTTY_ACTION_MOUSE_OVER_LINK:
             // Empty URL = left the link.
             let v = action.action.mouse_over_link
-            let url = v.len > 0 ? v.url.map { String(decoding: Data(bytes: $0, count: v.len), as: UTF8.self) } : nil
+            let url = v.len > 0 ? String(decoding: Data(bytes: v.url, count: v.len), as: UTF8.self) : nil
             host.delegate?.surfaceLink(host, url)
             return true
         case GHOSTTY_ACTION_OPEN_URL:
             // Unhandled, libghostty silently drops the click.
             let v = action.action.open_url
-            guard v.len > 0, let p = v.url else { return true }
-            host.delegate?.surfaceOpen(host, String(decoding: Data(bytes: p, count: Int(v.len)), as: UTF8.self))
+            guard v.len > 0 else { return true }
+            host.delegate?.surfaceOpen(host, String(decoding: Data(bytes: v.url, count: Int(v.len)), as: UTF8.self))
             return true
         default:
             return false
@@ -319,8 +318,8 @@ final class GhosttyApp: @unchecked Sendable {
 
     private func reapplyConfig(_ target: ghostty_target_s) {
         guard let config else { return }
-        if target.tag == GHOSTTY_TARGET_SURFACE {
-            ghostty_surface_update_config(target.target.surface, config)
+        if target.tag == GHOSTTY_TARGET_SURFACE, let surface = target.target.surface {
+            ghostty_surface_update_config(surface, config)
             return
         }
 

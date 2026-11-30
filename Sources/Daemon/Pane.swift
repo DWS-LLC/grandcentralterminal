@@ -30,6 +30,19 @@ class Pane {
 
     // args used to spawn (for respawn-on-daemon-restart)
     let spawnCommand: String?
+    // A program's resume command, run in place of the login shell when the
+    // daemon restarts (see Server.run). Nil for a plain shell.
+    let resumeArgv: [String]?
+
+    // Program Resume (OSC 7577). The token is this pane's secret and goes
+    // only into the first process's environment; nil when the daemon runs
+    // as root (the protocol is off there). Reports are scanned from this
+    // pane's output by its reader thread; the record is server-locked.
+    private(set) var resumeToken: String?
+    var resumeScanner = ProgramResume.Scanner()
+    var resume: ResumeRecord?
+    var resumeLastTime = [Int32: Int64]()
+    var resumeOwnerExited: Date?
 
     // keep-open: stay in the layout after the program ends. keptSince is
     // when it ended; both are only touched under the server lock.
@@ -69,10 +82,11 @@ class Pane {
     private var inboxOpen = true
     private static let inboxCap = 32 << 20
 
-    init(meta: PaneMeta, command: String?) {
+    init(meta: PaneMeta, command: String?, resume: [String]? = nil) {
         self.id = meta.id
         self.meta = meta
         self.spawnCommand = command
+        self.resumeArgv = resume
     }
 
     // Last ref gone, reader thread included: nobody can write or resize
@@ -102,6 +116,13 @@ class Pane {
             shell = "/bin/zsh"
 #endif
         }
+        if let argv = resumeArgv, let program = argv.first {
+            // The resumed program runs in the login shell after its startup
+            // files (-i), the shell execs it. Elements arrive as "$0" and
+            // "$@": data, never parsed. exec skips functions, aliases and
+            // builtins, so the program found on PATH is what runs.
+            return [shell, "-i", "-l", "-c", "exec \"$0\" \"$@\"", program] + argv.dropFirst()
+        }
         if let cmd = spawnCommand, !cmd.isEmpty {
             return [shell, "-l", "-c", cmd]
         }
@@ -113,6 +134,10 @@ class Pane {
     // terminal, and execs the shell. Without the ctty, TIOCSWINSZ's
     // SIGWINCH and tty signals (^C, ^Z, job control) never reach children.
     func spawn(cols: UInt16, rows: UInt16) throws {
+        // Program Resume: a new token per spawn, from the system's secure
+        // generator. Root runs no protocol (a restricted child could then
+        // register a command that runs as root), so no token at all.
+        resumeToken = getuid() == 0 ? nil : Pane.makeResumeToken()
 #if os(Linux)
         let m = gct_posix_openpt(Int32(O_RDWR | O_NOCTTY))
 #else
@@ -181,6 +206,13 @@ class Pane {
         pid = pidOut
     }
 
+    // 32 characters of [A-Za-z0-9] from the system's CSPRNG (≈190 bits).
+    private static func makeResumeToken() -> String {
+        let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+        var rng = SystemRandomNumberGenerator()
+        return String((0..<32).map { _ in alphabet.randomElement(using: &rng)! })
+    }
+
     // Directory of the running daemon binary (bin/ staging or app bundle).
     private static func binDir() -> String {
         var self0 = CommandLine.arguments.first ?? ""
@@ -219,6 +251,10 @@ class Pane {
         // points gctd's own CLI at this daemon (test/bench isolation
         // overrides flow through instead of hitting the live socket).
         env["GCT_PANE_ID"] = id.uuid.uuidString
+        // Program Resume: a token from this daemon only, never one the
+        // daemon's own environment carries (a nested terminal's token).
+        env.removeValue(forKey: "OSC7577_TOKEN")
+        if let token = resumeToken { env["OSC7577_TOKEN"] = token }
         env["GCT_SOCK"] = Pane.sockPathForChildren()
         // The gctd that matches this daemon goes first on PATH, so in-pane
         // calls never hit a stale /usr/local/bin copy (skewed protocol).

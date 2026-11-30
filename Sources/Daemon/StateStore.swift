@@ -60,6 +60,8 @@ final class StateStore {
         pending = nil
         if let data = try? JSONEncoder().encode(state) {
             try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
+            // Resume records hold commands (arguments may carry secrets): owner only.
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
         }
     }
 }
@@ -77,17 +79,20 @@ struct SavedState: Codable, Sendable {
     var groups: [GroupMeta]
     var ties: [TieMeta]
     var proxies: [SavedProxy]
+    // Program Resume records, one per pane that has one (see ResumeRecord).
+    var resumes: [ResumeRecord]
     init(panes: [PaneMeta] = [], groups: [GroupMeta] = [], ties: [TieMeta] = [],
-         proxies: [SavedProxy] = []) {
+         proxies: [SavedProxy] = [], resumes: [ResumeRecord] = []) {
         self.panes = panes; self.groups = groups; self.ties = ties
-        self.proxies = proxies
+        self.proxies = proxies; self.resumes = resumes
     }
-    enum CodingKeys: String, CodingKey { case panes, groups, ties, proxies }
+    enum CodingKeys: String, CodingKey { case panes, groups, ties, proxies, resumes }
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         panes = try c.decodeIfPresent([PaneMeta].self, forKey: .panes) ?? []
         groups = try c.decodeIfPresent([GroupMeta].self, forKey: .groups) ?? []
         ties = try c.decodeIfPresent([TieMeta].self, forKey: .ties) ?? []
         proxies = try c.decodeIfPresent([SavedProxy].self, forKey: .proxies) ?? []
+        resumes = try c.decodeIfPresent([ResumeRecord].self, forKey: .resumes) ?? []
     }
 }
