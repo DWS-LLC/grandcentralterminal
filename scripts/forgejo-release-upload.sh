@@ -4,7 +4,7 @@
 # Usage: forgejo-release-upload.sh <tag> <file> [name]
 #
 # Env:
-#   FORGEJO_URL    e.g. https://git.dubey.io (no trailing slash)
+#   FORGEJO_URL    e.g. https://git.dubey.casa (no trailing slash)
 #   FORGEJO_REPO   e.g. dubey/grandcentralterminal
 #   FORGEJO_TOKEN  API token with repo write
 set -euo pipefail
