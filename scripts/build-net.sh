@@ -12,6 +12,11 @@ cd "$(dirname "$0")/.."
 TARGET="${1:-}"
 OUT="${GCTNET_OUT:-lib/libgctnet.a}"
 
+# rustup's default home: launchd jobs (the CI runner) don't get it on PATH.
+CARGO_BIN="${CARGO_HOME:-$HOME/.cargo}/bin"
+if ! command -v cargo >/dev/null 2>&1 && [ -x "$CARGO_BIN/cargo" ]; then
+  export PATH="$CARGO_BIN:$PATH"
+fi
 command -v cargo >/dev/null 2>&1 || {
   echo "cargo not found: gctnet needs Rust (https://rustup.rs)"; exit 1; }
 
