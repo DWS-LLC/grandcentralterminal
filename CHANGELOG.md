@@ -1,12 +1,11 @@
 # Changelog
 
-## Unreleased
+## v0.30.0
 
 ### Added
 - `gctd open job=agent|log|server|progress|column` sizes a pane by what it's for, in cells (100x50, 160x40, 100x30, 100x20, 40x80); `cells=cols,rows` for the rest. Lua's `gct.pane.open` takes both. The canvas reports its cell size to the daemon, which hands it to the CLI.
 - Panes glide to where they're sent instead of popping there: `gctd move`, Lua, arrange and its undo, keyboard resize, snap, group joins, shoves, other clients' moves, the size floor, and daemon-moved HUDs. Over `camera-anim-duration`; a new target mid-flight bends from where the pane is. Mouse drags stay 1:1.
 - `gctd agent guard`, a Claude Code `PreToolUse` hook: inside a pane, Bash `run_in_background` is denied with the `gctd open` to use instead. The `SessionStart` line lists the `job=` sizes. Rerun `gctd agent setup` to get both.
-
 - Machines link over gctnet: iroh QUIC with hole punching and relays, in place of plain TCP. Key exchange is X25519MLKEM768 and nothing else, so a peer that can't do post-quantum fails the handshake. On top of iroh's Ed25519 endpoint id each daemon has an ML-DSA-65 identity: the ticket carries its hash, the daemon signs the session with it, and the token is sent only after that checks out.
 - `gctd ticket` prints what another machine needs: `ticket = "gct1…"` in a `[host.<name>]`, pasted into Connect to Session, or `--remote=<ticket>`. LAN beacons carry tickets.
 - `gctd token`, `token set <t>`, `token rotate` show and change the token on a running daemon. The switch is immediate, machines on the old token are dropped, and it's kept in a 0600 file for the next launch. `--token`/`GCT_TOKEN` still beat the file.
