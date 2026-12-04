@@ -9,7 +9,6 @@
 //   #viewport                     screen px, dotted
 //   ├── #world   camera           world points, y flipped (gct is y-up)
 //   │   ├── groups                tinted frames around their members
-//   │   ├── cables                parent ──► child
 //   │   └── panes                 titlebar + xterm scaled into the rect
 //   └── #huds                     docked to screen corners, ignore the camera
 //
@@ -49,9 +48,6 @@ const ANSI = [
 ];
 const PALETTE_PREFIX = 'palette:';
 
-// CanvasCables.swift: hued ANSI slots, lifted toward white, 3pt or 2px.
-const CABLE = { slots: [1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14], lift: 0.3, width: 3, minPx: 2, reach: 0.35, sag: 0.12 };
-
 const ZOOM = { min: 0.05, max: 4, wheel: 0.01, margin: 24 };
 const DOT_PX = 24;
 const DOT_MIN_PX = 10;
@@ -72,7 +68,7 @@ const KEYS = {
   up: '\x1b[A', down: '\x1b[B', right: '\x1b[C', left: '\x1b[D',
 };
 
-// What a redraw touches: the camera alone, or every pane, group and cable.
+// What a redraw touches: the camera alone, or every pane and group.
 const Draw = Object.freeze({ camera: 1, scene: 2 });
 const Gesture = Object.freeze({ none: 0, pan: 1, drag: 2, pinch: 3 });
 const Zoom = Object.freeze({ keep: 0, fit: 1 });
@@ -80,7 +76,6 @@ const Zoom = Object.freeze({ keep: 0, fit: 1 });
 const $ = (id) => document.getElementById(id);
 const enc = new TextEncoder();
 const dec = new TextDecoder();
-const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const state = {
   ws: null,
@@ -114,11 +109,9 @@ function make(tag, cls, text) {
 
 const layers = {
   groups: make('div', 'layer'),
-  cables: document.createElementNS(SVG_NS, 'svg'),
   panes: make('div', 'layer'),
 };
-layers.cables.classList.add('cables');
-$('world').append(layers.groups, layers.cables, layers.panes);
+$('world').append(layers.groups, layers.panes);
 
 // ── Wire ──────────────────────────────────────────────────────────────
 
@@ -588,7 +581,7 @@ function overlaps(a, b) {
   return a.left < b.left + b.w && b.left < a.left + a.w && a.top < b.top + b.h && b.top < a.top + a.h;
 }
 
-// ── Groups and cables ─────────────────────────────────────────────────
+// ── Groups ─────────────────────────────────────────────────────────
 
 function renderGroups() {
   const out = [];
@@ -644,78 +637,6 @@ function fnv(s) {
   return h;
 }
 
-function renderCables() {
-  const out = [];
-  for (const v of state.views.values()) {
-    const p = state.views.get(v.meta.parent)?.meta;
-    if (!p || p.hud || v.meta.hud) {
-      continue;
-    }
-    const path = document.createElementNS(SVG_NS, 'path');
-    path.setAttribute('d', cablePath(p.rect, v.meta.rect));
-    path.setAttribute('stroke', cableColor(p, v.meta));
-    out.push(path);
-  }
-  layers.cables.replaceChildren(...out);
-}
-
-// One palette slot per cable, hashed from "parent -> child".
-function cableColor(p, c) {
-  const slot = CABLE.slots[fnv(`${label(p)} -> ${label(c)}`) % CABLE.slots.length];
-  return mix(ANSI[slot], '#ffffff', CABLE.lift);
-}
-
-function mix(a, b, t) {
-  const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-  const [x, y] = [rgb(a), rgb(b)];
-  return `rgb(${x.map((v, i) => Math.round(v + (y[i] - v) * t)).join(' ')})`;
-}
-
-// A sagging curve between the sides the two panes face each other on.
-//   parent ─┐
-//           ╰──╮
-//              └─ child
-function cablePath(a, b) {
-  const pa = port(a, side(a, b));
-  const pb = port(b, side(b, a));
-  const len = Math.hypot(pb.x - pa.x, pb.y - pa.y);
-  const reach = len * CABLE.reach;
-  const sag = len * CABLE.sag;
-  const c1 = { x: pa.x + pa.nx * reach, y: pa.y + pa.ny * reach + sag };
-  const c2 = { x: pb.x + pb.nx * reach, y: pb.y + pb.ny * reach + sag };
-  return `M${pa.x} ${pa.y} C${c1.x} ${c1.y} ${c2.x} ${c2.y} ${pb.x} ${pb.y}`;
-}
-
-// Cable.swift's side(of:facing:): across the wider gap, else toward center.
-function side(r, o) {
-  const gapX = Math.max(o.x - (r.x + r.w), r.x - (o.x + o.w));
-  const gapY = Math.max(o.y - (r.y + r.h), r.y - (o.y + o.h));
-  const dx = (o.x + o.w / 2) - (r.x + r.w / 2);
-  const dy = (o.y + o.h / 2) - (r.y + r.h / 2);
-
-  if (gapX > 0 || gapY > 0) {
-    if (gapX >= gapY) {
-      return dx >= 0 ? 'right' : 'left';
-    }
-    return dy >= 0 ? 'top' : 'bottom';
-  }
-  if (Math.abs(dx / Math.max(r.w, 1)) >= Math.abs(dy / Math.max(r.h, 1))) {
-    return dx >= 0 ? 'right' : 'left';
-  }
-  return dy >= 0 ? 'top' : 'bottom';
-}
-
-// The middle of that side, and which way out, in the world layer (y-down).
-function port(r, s) {
-  const b = domRect(r);
-  switch (s) {
-    case 'left': return { x: b.left, y: b.top + b.h / 2, nx: -1, ny: 0 };
-    case 'right': return { x: b.left + b.w, y: b.top + b.h / 2, nx: 1, ny: 0 };
-    case 'top': return { x: b.left + b.w / 2, y: b.top, nx: 0, ny: -1 };
-    default: return { x: b.left + b.w / 2, y: b.top + b.h, nx: 0, ny: 1 };
-  }
-}
-
 // ── Camera ────────────────────────────────────────────────────────────
 
 function redraw(what) {
@@ -733,7 +654,6 @@ function draw() {
       placeView(v);
     }
     renderGroups();
-    renderCables();
     $('empty').hidden = [...state.views.values()].some((v) => !v.meta.hud);
   }
   applyCamera();
@@ -743,7 +663,6 @@ function draw() {
 function applyCamera() {
   const { x, y, z } = state.cam;
   $('world').style.transform = `translate(${-x * z}px, ${-y * z}px) scale(${z})`;
-  layers.cables.setAttribute('stroke-width', String(Math.max(CABLE.width, CABLE.minPx / z)));
 
   // The dots ride along, a coarser grid when they would turn to mud.
   let dot = DOT_PX * z;

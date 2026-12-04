@@ -108,7 +108,6 @@ console.log('logged in:', await js(`!document.getElementById('app').hidden`));
 console.log('panes:', await js(`[...document.querySelectorAll('#world .pane .name')].map((n) => n.textContent).join(' | ')`));
 console.log('huds:', await js(`[...document.querySelectorAll('#huds .pane .name')].map((n) => n.textContent).join(' | ')`));
 console.log('groups:', await js(`[...document.querySelectorAll('.group .label')].map((n) => n.textContent).join(' | ')`));
-console.log('cables:', await js(`document.querySelectorAll('.cables path').length`));
 
 await tap(await center('#world .pane .shield'));
 await sleep(STEP_MS / 2);

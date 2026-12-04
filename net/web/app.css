@@ -129,17 +129,6 @@ header {
 }
 
 #world .layer { position: absolute; left: 0; top: 0; }
-#world .cables {
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 1px;
-  height: 1px;
-  overflow: visible;
-  fill: none;
-  stroke-linecap: round;
-  pointer-events: none;
-}
 
 #huds {
   position: absolute;

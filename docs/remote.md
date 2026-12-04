@@ -209,7 +209,7 @@ port = 7443
 ```
 
 `https://<machine>:7443` is the session's canvas: panes where the Mac put
-them, groups, cables, HUDs in their corners. Drag or wheel to pan,
+them, groups, HUDs in their corners. Drag or wheel to pan,
 pinch or ctrl-wheel to zoom, tap a pane to type in it, drag a titlebar to
 move it, double-tap it to rename. ⤢ fits everything, ◎ frames the focused
 pane. Log in with the token; a daemon without one keeps the door shut, and
@@ -224,7 +224,7 @@ makes it an app, with a key bar for esc, tab, ctrl and arrows.
   (Settings ▸ General ▸ About ▸ Certificate Trust) before it installs the app.
 - Panes keep the grid the canvas gave them; the text scales instead, so a
   browser never resizes your ptys. ◎ stops at 1:1 text. Panes attach as
-  they scroll into view. Ties aren't drawn yet.
+  they scroll into view.
 - Wrong tokens wait their turn: one guess a second, from everyone combined.
 
 ## Rules
