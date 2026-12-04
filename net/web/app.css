@@ -1,10 +1,13 @@
 :root {
-  --bg: #16181d;
+  --bg: #101216;
+  --dots: #23262e;
   --panel: #20232a;
   --line: #2e323b;
   --text: #d8dae0;
   --dim: #8a8f9a;
   --accent: #5aa7ff;
+  --pane: #16181d;
+  --pane-bar: #262a33;
   --bar: 44px;
 }
 
@@ -17,6 +20,7 @@ html, body {
   color: var(--text);
   font: 15px -apple-system, system-ui, sans-serif;
   overscroll-behavior: none;
+  overflow: hidden;
 }
 
 button {
@@ -73,6 +77,8 @@ header {
   gap: 8px;
   padding: 0 8px;
   border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  z-index: 20;
 }
 #title { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--dim); }
 
@@ -82,7 +88,7 @@ header {
   left: 0;
   bottom: 0;
   width: min(320px, 85vw);
-  z-index: 10;
+  z-index: 30;
   overflow-y: auto;
   padding: 8px;
   background: var(--panel);
@@ -101,8 +107,124 @@ header {
 #pane-list li small { display: block; color: var(--dim); }
 #pane-list li.empty { color: var(--dim); cursor: default; }
 
-#screen { overflow: auto; min-height: 0; }
-#term { padding: 4px; }
+/* The canvas: a dotted plane; #world moves under the camera. */
+
+#viewport {
+  position: relative;
+  overflow: clip;
+  min-height: 0;
+  touch-action: none;
+  background-color: var(--bg);
+  background-image: radial-gradient(var(--dots) 1px, transparent 1px);
+  background-size: 24px 24px;
+  cursor: grab;
+}
+#viewport.panning { cursor: grabbing; }
+
+#world {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+}
+
+#world .layer { position: absolute; left: 0; top: 0; }
+#world .cables {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  fill: none;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
+#huds {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+#huds[hidden] { display: none; }
+#huds .pane { pointer-events: auto; }
+
+#empty {
+  position: absolute;
+  inset: 45% 0 auto;
+  text-align: center;
+  color: var(--dim);
+}
+
+/* A pane: titlebar, terminal, and a shield that takes the pointer until
+   the pane is focused. Sizes are world points, set from the daemon. */
+
+.pane {
+  position: absolute;
+  background: var(--pane);
+  border: 0 solid var(--pane-bar);
+  border-radius: 16px;
+  overflow: clip;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.45);
+}
+.pane.focused { box-shadow: 0 0 0 2px var(--accent), 0 6px 24px rgb(0 0 0 / 0.45); }
+.pane.ended .term, .pane.offline .term { opacity: 0.45; }
+
+.pane .bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px;
+  background: var(--pane-bar);
+  color: var(--dim);
+  font-size: 13px;
+  cursor: move;
+  user-select: none;
+}
+.pane.focused .bar { color: var(--text); }
+.pane .bar .name { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: center; }
+.pane .bar .close {
+  padding: 0 6px;
+  border: 0;
+  background: none;
+  color: var(--dim);
+  font-size: 15px;
+  line-height: 1;
+}
+.pane.hud .bar { cursor: default; }
+
+.pane .term { position: absolute; overflow: clip; }
+.pane .term .host { transform-origin: 0 0; }
+.pane .term .xterm { padding: 0; }
+
+.pane .shield { position: absolute; cursor: pointer; }
+.pane.focused .shield { display: none; }
+
+.group {
+  position: absolute;
+  border: 4px solid var(--group);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--group) 10%, transparent);
+  pointer-events: none;
+}
+.group .label {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  padding: 2px 10px;
+  background: var(--group);
+  color: #000;
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 
 #keys {
   display: flex;
@@ -110,6 +232,7 @@ header {
   padding: 6px 8px;
   overflow-x: auto;
   border-top: 1px solid var(--line);
+  background: var(--panel);
 }
 #keys button { flex: none; min-width: 44px; }
 /* A hardware keyboard has all of these. */
@@ -120,6 +243,7 @@ header {
   left: 50%;
   bottom: 70px;
   transform: translateX(-50%);
+  z-index: 40;
   margin: 0;
   padding: 8px 14px;
   border-radius: 6px;

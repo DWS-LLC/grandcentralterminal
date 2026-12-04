@@ -2,8 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="theme-color" content="#16181d">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#101216">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="GCT">
@@ -29,14 +29,20 @@
   <header>
     <button id="menu" title="Panes">☰</button>
     <span id="title"></span>
-    <button id="fit" title="Resize the pane to this screen">fit</button>
-    <button id="new" title="New pane">＋</button>
+    <button id="fit-all" title="Fit all panes">⤢</button>
+    <button id="zoom-pane" title="Zoom to the focused pane">◎</button>
+    <button id="toggle-huds" title="Show or hide HUDs">HUD</button>
+    <button id="new" title="New pane in the middle of the view">＋</button>
   </header>
   <nav id="panes" hidden>
     <ul id="pane-list"></ul>
     <button id="logout">forget token</button>
   </nav>
-  <section id="screen"><div id="term"></div></section>
+  <section id="viewport">
+    <div id="world"></div>
+    <div id="huds"></div>
+    <p id="empty" hidden>no panes: ＋ makes one</p>
+  </section>
   <div id="keys">
     <button data-send="esc">esc</button>
     <button data-send="tab">tab</button>

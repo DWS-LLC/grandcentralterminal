@@ -208,10 +208,13 @@ port = 7443
 # key = "/path/privkey.pem"
 ```
 
-`https://<machine>:7443` shows the session's panes, one at a time, in
-xterm.js. Log in with the token; a daemon without one keeps the door shut,
-and `gctd token rotate` logs every browser out. On a phone, Add to Home
-Screen makes it an app, with a key bar for esc, tab, ctrl and arrows.
+`https://<machine>:7443` is the session's canvas: panes where the Mac put
+them, groups, cables, HUDs in their corners. Drag or wheel to pan,
+pinch or ctrl-wheel to zoom, tap a pane to type in it, drag a titlebar to
+move it, double-tap it to rename. ⤢ fits everything, ◎ frames the focused
+pane. Log in with the token; a daemon without one keeps the door shut, and
+`gctd token rotate` logs every browser out. On a phone, Add to Home Screen
+makes it an app, with a key bar for esc, tab, ctrl and arrows.
 
 - TLS 1.3 with X25519MLKEM768 only, same as everything else. Current
   Chrome, Firefox and Safari (iOS/macOS 26) speak it; older ones fail the
@@ -219,8 +222,9 @@ Screen makes it an app, with a key bar for esc, tab, ctrl and arrows.
 - The self-signed cert lives in `net/web.der`. The daemon logs its SHA-256;
   check it against the browser's warning once. iOS wants it trusted
   (Settings ▸ General ▸ About ▸ Certificate Trust) before it installs the app.
-- A pane is shown at the size the canvas gave it, font scaled to fit. `fit`
-  resizes it to your screen until you leave it, then gives the size back.
+- Panes keep the grid the canvas gave them; the text scales instead, so a
+  browser never resizes your ptys. ◎ stops at 1:1 text. Panes attach as
+  they scroll into view. Ties aren't drawn yet.
 - Wrong tokens wait their turn: one guess a second, from everyone combined.
 
 ## Rules
