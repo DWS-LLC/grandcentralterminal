@@ -1,4 +1,6 @@
 vendor/
+# xterm.js for the web door, compiled into gctnet.
+!net/web/vendor/
 lib/
 .build/
 build/
