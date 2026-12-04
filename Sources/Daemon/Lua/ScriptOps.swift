@@ -213,7 +213,7 @@ final class ScriptOps {
 
         var extent = Extent(w: anchor.w, h: anchor.h)
         if let me = caller { extent = Extent(w: me.rect.w, h: me.rect.h) }
-        if let s = try a.string("size") { extent = try size(s, caller: caller?.rect) }
+        if let e = try sized(a, caller: caller?.rect) { extent = e }
 
         anchor.w = extent.w
         anchor.h = extent.h
@@ -229,14 +229,14 @@ final class ScriptOps {
     }
 
     private func create(_ at: Spot, rect: Rect, name: String?, cmd: String?, cwd: String?,
-                        keepOpen: Bool, hud: HudPlacement? = nil) throws -> PaneID {
+                        keepOpen: Bool, hud: HudPlacement? = nil, worktree: String? = nil) throws -> PaneID {
         let reqID = UUID().uuidString
         let req = CreatePane(
             rect: rect, cwd: cwd ?? at.cwd, name: name, command: cmd,
             joinGroup: at.join, joinDirection: at.join == nil ? nil : (at.side ?? .right).rawValue,
             keepOpen: keepOpen,
             parent: at.parent ?? (at.pinned ? nil : at.link), reqID: reqID, host: at.host,
-            hud: hud)
+            hud: hud, worktree: worktree)
 
         let reply = try loop.request(.created(reqID)) { try self.session.send(.createPane, req) }
         guard let m: PaneCreated = reply?.decode() else { throw ScriptError("no reply from daemon") }
@@ -258,9 +258,13 @@ final class ScriptOps {
             }
         }
 
+        // worktree="feat-x": that branch's checkout beside the repo (Worktrees.swift).
+        let worktree = try a.string("worktree")
+        if worktree != nil { try needVersion(WorktreeProtoVersion, "worktree") }
+
         let at = try spot(a)
         let id = try create(at, rect: at.rect, name: try a.string("name"), cmd: try a.string("cmd"),
-                            cwd: nil, keepOpen: keepOpen, hud: hud)
+                            cwd: nil, keepOpen: keepOpen, hud: hud, worktree: worktree)
         return ["pane_id": id.description]
     }
 
@@ -277,13 +281,12 @@ final class ScriptOps {
     }
 
     private func dock(_ a: ScriptArgs, corner: HudCorner, fallback: Extent?) throws -> HudPlacement {
-        var extent = fallback
-        if let s = try a.string("size") {
-            guard !s.contains("%") else { throw ScriptError("a HUD's size is w,h in screen points") }
-
-            extent = try size(s, caller: nil)
+        if let s = try a.string("size"), s.contains("%") {
+            throw ScriptError("a HUD's size is w,h in screen points")
         }
-        guard let extent else { throw ScriptError("a HUD needs size = \"w,h\" in screen points") }
+        guard let extent = try sized(a, caller: nil) ?? fallback else {
+            throw ScriptError("a HUD needs job, cells or size = \"w,h\" in screen points")
+        }
 
         return HudPlacement(corner: corner,
                             dx: try a.double("dx") ?? HudPlacement.defaultInset,
@@ -433,6 +436,25 @@ final class ScriptOps {
         guard let s = Side(rawValue: raw) else { throw ScriptError("side is right, left, above or below, got \(raw)") }
 
         return s
+    }
+
+    // job = "agent" or cells = "100,50" (cells, like `gctd open`), else
+    // size = "w,h" points or "33%,100%" of the caller. Nil when none given.
+    private func sized(_ a: ScriptArgs, caller: Rect?) throws -> Extent? {
+        let cells = session.world.cells ?? .fallback
+        if let raw = try a.string("job") {
+            guard let job = Job(rawValue: raw) else {
+                throw ScriptError("job is \(Job.allCases.map(\.rawValue).joined(separator: ", ")), got \(raw)")
+            }
+            return cells.frame(cols: job.cells.cols, rows: job.cells.rows)
+        }
+        if let raw = try a.string("cells") {
+            guard let g = try? Grid.cells(raw) else { throw ScriptError("cells is cols,rows, got \(raw)") }
+            return cells.frame(cols: g.cols, rows: g.rows)
+        }
+        guard let raw = try a.string("size") else { return nil }
+
+        return try size(raw, caller: caller)
     }
 
     private func size(_ raw: String, caller: Rect?) throws -> Extent {

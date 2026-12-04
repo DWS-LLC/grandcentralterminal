@@ -1,10 +1,10 @@
-// LAN discovery: a daemon that serves TCP shouts "gct1 <port> <name>" over UDP
+// LAN discovery: a daemon on the network shouts "gct2 <ticket> <name>" over UDP
 // broadcast, and a canvas listening on the same port learns who is out there.
 //
 //   gctd --port=7420 ─ UDP broadcast :7421, every 3s ─► BeaconListener ─► [DiscoveredHost]
 //                      (one per subnet it sits on)       (forgets a host after 10s of silence)
 //
-// A beacon says "a gctd is here", never a token: finding a host doesn't get you in.
+// A beacon carries the ticket, never a token: finding a host doesn't get you in.
 
 import Foundation
 
@@ -14,10 +14,11 @@ import Musl
 
 public let GCTBeaconPort: UInt16 = 7421
 
-private let beaconMagic = "gct1"
+private let beaconMagic = "gct2"
 private let beaconIntervalSecs: TimeInterval = 3
 private let beaconTTLSecs: TimeInterval = 10
-private let beaconMaxBytes = 256
+// One unfragmented datagram: room for a ticket with a few relays.
+private let beaconMaxBytes = 1400
 private let listenPollSecs = 1
 // <net/if.h> flag bits, the same on Linux and the BSDs; the imported names
 // differ by libc (enum, Int, Int32), so the numbers are spelled out.
@@ -40,30 +41,29 @@ private let sockDgram: Int32 = SOCK_DGRAM
 
 public struct DiscoveredHost: Equatable, Sendable {
     public let name: String
-    public let address: String
-    public let port: UInt16
+    public let address: String  // where the beacon came from, for showing
+    public let ticket: String
 
-    public init(name: String, address: String, port: UInt16) {
+    public init(name: String, address: String, ticket: String) {
         self.name = name
         self.address = address
-        self.port = port
+        self.ticket = ticket
     }
 }
 
 public enum BeaconWire {
-    public static func encode(port: UInt16, name: String) -> Data {
-        Data("\(beaconMagic) \(port) \(name)".utf8.prefix(beaconMaxBytes))
+    public static func encode(ticket: String, name: String) -> Data {
+        Data("\(beaconMagic) \(ticket) \(name)".utf8.prefix(beaconMaxBytes))
     }
 
     /// Nil for anything that isn't a beacon: other traffic on the port is ignored.
-    public static func decode(_ data: Data) -> (port: UInt16, name: String)? {
+    public static func decode(_ data: Data) -> (ticket: String, name: String)? {
         guard let text = String(data: data, encoding: .utf8) else { return nil }
 
         let parts = text.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
-        guard parts.count == 3, parts[0] == beaconMagic,
-              let port = UInt16(parts[1]), port > 0 else { return nil }
+        guard parts.count == 3, parts[0] == beaconMagic, NetNode.isTicket(String(parts[1])) else { return nil }
 
-        return (port, String(parts[2]))
+        return (String(parts[1]), String(parts[2]))
     }
 }
 
@@ -79,11 +79,12 @@ private func inetAddress(_ ip: UInt32, port: UInt16) -> sockaddr_in {
 }
 
 public final class BeaconSender: @unchecked Sendable {
-    private let port: UInt16
+    // Asked each round: a ticket's addresses fill in as the node learns them.
+    private let ticket: () -> String
     private let name: String
 
-    public init(port: UInt16, name: String = BeaconSender.hostLabel()) {
-        self.port = port
+    public init(ticket: @escaping () -> String, name: String = BeaconSender.hostLabel()) {
+        self.ticket = ticket
         self.name = name
     }
 
@@ -104,8 +105,8 @@ public final class BeaconSender: @unchecked Sendable {
         var on: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &on, socklen_t(MemoryLayout<Int32>.size))
 
-        let payload = BeaconWire.encode(port: port, name: name)
         while true {
+            let payload = BeaconWire.encode(ticket: ticket(), name: name)
             for target in Self.broadcastTargets() {
                 var addr = inetAddress(target, port: GCTBeaconPort)
                 _ = payload.withUnsafeBytes { raw in
@@ -236,7 +237,7 @@ public final class BeaconListener: @unchecked Sendable {
         var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
         guard inet_ntop(AF_INET, &ip, &text, socklen_t(text.count)) != nil else { return nil }
 
-        return DiscoveredHost(name: beacon.name, address: String(cString: text), port: beacon.port)
+        return DiscoveredHost(name: beacon.name, address: String(cString: text), ticket: beacon.ticket)
     }
 
     // True when the list changed: a new host, or one whose name moved.
@@ -244,7 +245,7 @@ public final class BeaconListener: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        let key = "\(host.address):\(host.port)"
+        let key = RemoteAddress.ticket(host.ticket).key
         let changed = sightings[key]?.host != host
         sightings[key] = Sighting(host: host, seen: Date())
         return changed

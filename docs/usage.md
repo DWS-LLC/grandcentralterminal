@@ -51,6 +51,12 @@ glance:
 | coding agent | `claude · gct · pip fit` (the task is the program's own title) |
 | linked git worktree | `gct@feat-x` |
 
+`gctd open worktree=feat-x` (or `gct.pane.open{worktree="feat-x"}`) opens the
+pane in branch feat-x's worktree of the repo you're in, made beside it as
+`<repo>-feat-x` the first time and reused after; a new branch starts from your
+HEAD. Agents on parallel branches each get one and never edit the same files.
+`git worktree remove` is yours to run.
+
 `⌘R` sets a custom name; renaming to nothing hands it back to auto. A
 foreground command only counts once it holds for about a second, so an `ls`
 doesn't flicker the title. Remote panes are named per host.

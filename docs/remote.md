@@ -1,8 +1,15 @@
 # Remote daemons
 
-`gctd` runs on macOS (unix socket, `.app`-bundled) and Linux (unix socket plus
-optional TCP). Every machine has one session: its own canvas. You can create
-panes on other machines from yours, and you can attach to their sessions.
+`gctd` runs on macOS (`.app`-bundled) and Linux. Every machine has one session:
+its own canvas. You can create panes on other machines from yours, and you can
+attach to their sessions.
+
+Machines link one of two ways:
+
+```
+ticket  ─► gctnet: iroh QUIC, hole punching, relays. Post-quantum or nothing.
+ssh     ─► ssh user@box gctd bridge. No open port; ssh is the door.
+```
 
 ![Three remote hosts in formation around local panes, each in its own color](media/remote.jpg)
 
@@ -14,11 +21,13 @@ remote, so you only need ssh and podman there. This installs a systemd user
 service (linger on, restart on failure).
 
 ```sh
-scripts/build-remote.sh user@host 7420 <token>
-scripts/install-remote.sh user@host 7420 <token>
+scripts/build-remote.sh user@host 7420
+scripts/install-remote.sh user@host 7420   # prints the [host] table to paste
 
 # or by hand
-gctd --port=7420 --token=<token>
+gctd --port=7420        # on the network: UDP 7420, relay on 7422
+gctd token rotate       # make a token; prints it
+gctd ticket             # prints gct1…
 ```
 
 ## Point the canvas at it
@@ -26,51 +35,86 @@ gctd --port=7420 --token=<token>
 ```toml
 # ~/.config/gct/config.toml
 [host.enterprise]
-host = "192.168.1.38"
-port = 7420
-token = "<token>"
+ticket = "gct1…"    # `gctd ticket` there
+token = "<token>"   # `gctd token` there
 color = "#f59e0b"   # optional; default = hashed onto your ghostty palette
 # color-dark / color-light override per mode; "palette:N" works too
 ```
 
 `⌘⇧R` reloads config; the canvas connects and the host's panes join.
 
-Can't reach the port? Tunnel it (the token never leaves localhost):
+Don't want a port open at all? Use ssh. The canvas runs
+`ssh <dest> gctd bridge` (key/agent auth only, no prompts), which pipes to
+that daemon's unix socket. No ticket, no token, no `--port`:
+
+```toml
+[host.enterprise]
+ssh = "user@host"   # or an ~/.ssh/config alias, or "-J user@bastion host"
+```
+
+`gctd` has to be on the remote's `PATH` (`~/.local/bin` is added for you).
+
+## What a ticket link gives you
+
+```
+you ──QUIC, X25519MLKEM768──► their gctd       direct, LAN or hole-punched
+  └──────► a relay ──────────► their gctd       when no direct path opens
+```
+
+- **Post-quantum only.** Key exchange is X25519MLKEM768 and nothing else; a
+  peer that can't do it fails the handshake. No downgrade to negotiate.
+- **Post-quantum identity.** iroh names a daemon by an Ed25519 key, which a
+  quantum computer forges. So each daemon also has an ML-DSA-65 key, the
+  ticket carries its hash, and the daemon signs the session with it. Your
+  token is sent only after that signature checks out. A forged Ed25519 key
+  gets a connection and nothing else.
+- **Hole punching.** Two machines behind NAT find a direct path when one
+  exists. A ticket's addresses go stale; the daemon it names doesn't, so an
+  old ticket keeps working while any address or relay in it still answers.
+- **Relays, bundled.** Every `gctd --port` is also a relay (TCP+UDP 7422):
+  whoever links to it can use it to reach anyone else, and tickets carry it.
+  Relays see ciphertext. Each client gets 4 MiB/s through one. `--relay=off`
+  if you'd rather not; `--relay-host=box.example.com` if it has a name (an
+  IPv6-only relay needs one). A relay you want before any ticket names it:
+
+  ```toml
+  [relay.home]        # `gctd ticket --relays` there prints these three
+  url = "https://box.example.com:7422"
+  pin = "<sha-256 of its cert>"
+  port = 7422
+  ```
+
+  Relays use a self-signed cert pinned by hash, so no CA is involved.
+- Keys live in `net/` next to `state.json`, 0600. Delete them and the daemon
+  is a new daemon: every ticket for it is dead.
+
+## Tokens
 
 ```sh
-ssh -L 7420:127.0.0.1:7420 -N -f user@host
+gctd token              # show it
+gctd token rotate       # new random 256-bit one, live
+gctd token set <token>  # yours, live
 ```
 
-```toml
-[host.enterprise]
-host = "127.0.0.1"
-port = 7420
-token = "<token>"
-```
-
-Behind a bastion? Set `proxy` and the canvas runs `ssh -W host:port proxy` for
-you (key/agent auth only, no prompts; `host` is as the bastion sees it):
-
-```toml
-[host.enterprise]
-host = "10.0.0.5"
-token = "<token>"
-proxy = "user@bastion"   # or an ~/.ssh/config alias
-```
+Changing it takes effect at once: every machine linked with the old one is
+dropped and has to come back with the new. It's kept in a 0600 file next to
+`state.json`. `--token`/`GCT_TOKEN` at launch still work and beat the file.
+No token means the ticket alone gets in, so set one before a ticket leaves
+your hands. `ticket` and `token` only answer on the machine itself.
 
 ## Connect without config
 
 Right-click → Session → "Connect to Session…" (also the last row of `⌘P`, and
 "Connect To Session" in `⌘⇧P`) opens a sheet like Finder's Connect to Server:
-type `host` or `host:port`, or pick a session from the list. The list holds the
+paste a ticket or type `ssh user@host`, or pick a session from the list. The list holds the
 hosts you already have and every daemon on the LAN that announced itself.
 Then:
 
-1. The token (masked; empty if the daemon has none).
+1. The token (masked; empty if the daemon has none; not asked for ssh).
 2. The session attaches and shows, like any other. Until you save it, it
    lasts this run: it redials when it drops, and quitting forgets it.
-3. "Add to config?" writes a `[host.<name>]` table to `config.toml` (name,
-   proxy and color are asked for) and the host is a normal one from then on.
+3. "Add to config?" writes a `[host.<name>]` table to `config.toml` (name
+   and color are asked for) and the host is a normal one from then on.
    "Not Now" asks again next time; "Never for This Host" and "Don't ask again"
    stop it, for that host or every host.
 
@@ -78,18 +122,18 @@ A host already in your config skips the token and just opens. A saved host
 shows up under "New remote pane" (a session-only one can only be attached,
 because your daemon doesn't know it).
 
-**Discovery.** A `gctd` serving TCP (`--port`) broadcasts "a gctd is here" over
+**Discovery.** A `gctd` on the network (`--port`) broadcasts its ticket over
 UDP port 7421 every 3 seconds, on every subnet it sits on; never a token.
 The canvas listens only while the sheet is open. `GCT_BEACON=0` keeps a
 daemon off the list. Broadcasts don't cross routers, so a host on another
-subnet or behind a bastion is typed in. The first time, macOS asks to let the
+subnet is pasted in. The first time, macOS asks to let the
 canvas find devices on your local network.
 
 ## Sessions
 
 ```
 canvas ─► local gctd ─ your session ─┬─ local pty
-                                     └─ proxy ──tcp──► enterprise gctd (guest pty)
+                                     └─ proxy ─gctnet─► enterprise gctd (guest pty)
 ```
 
 - **Your session** is the local canvas. Right-click empty canvas → "New remote
@@ -111,6 +155,74 @@ canvas ─► local gctd ─ your session ─┬─ local pty
 - Your daemon dials every `[host.*]` itself and re-reads `config.toml` when it
   changes, so `⌘⇧R` reaches it too.
 
+## Paste, links and ports
+
+A remote pane's program runs there; your clipboard, browser and Finder are
+here. Three things cross that gap for you:
+
+```
+⌘V       an image, copied files ─► put on that machine ─► the path is pasted
+⌘-click  http://localhost:3000  ─► tunnel ─► http://localhost:54321 opens here
+⌘-click  src/shot.png:12        ─► found from the pane's cwd, there ─► a copy opens here
+```
+
+- **Paste.** Text pastes as text. An image (a screenshot, "Copy Image") is
+  written to a private temp dir on the pane's machine, 0600, and its path is
+  pasted, which is what Claude Code and friends want. Copied files go the
+  same way to a remote pane; to a local one their paths are pasted as they
+  are. 16 MiB a file; pastes are swept after a day.
+- **Localhost links.** ⌘-click a `localhost`, `127.0.0.1`, `[::1]` or
+  `0.0.0.0` http(s) URL in a remote pane and it opens through a tunnel to
+  that machine: gctnet for a ticket host, `ssh -L` for an ssh host. The tunnel
+  stays up until the canvas quits. From a shell:
+
+  ```sh
+  gctd tunnel enterprise 3000    # prints localhost:<port>, holds until ^C
+  ```
+
+- **Paths.** ⌘-click a path and it's resolved from the pane's cwd, on the
+  pane's machine: `src/a.swift`, `./a.png`, `~/notes.md`, with a trailing
+  `:12` or `:12:3` dropped. A local file opens in place. A remote one is
+  fetched to `~/Library/Caches/Grand Central Terminal/remote/<host>/…` and
+  that copy opens: read-only, never executable, quarantined like a download.
+  Edits to it go nowhere.
+
+Only the daemon that owns the pty serves files, and only to links it already
+admitted. In an attached session, a pane of one of *its* hosts has no tunnel
+from you: your canvas only reaches the machines in your own `[host.*]`.
+
+## From a browser
+
+```sh
+gctd --web=7443                                  # self-signed
+gctd --web=7443 --web-cert=a.pem --web-key=b.pem # your own (Let's Encrypt, …)
+```
+
+The daemon the app starts takes no flags, so for it put the port in
+`config.toml` (read at launch; flags and `GCT_WEB*` win):
+
+```toml
+[web]
+port = 7443
+# cert = "/path/fullchain.pem"
+# key = "/path/privkey.pem"
+```
+
+`https://<machine>:7443` shows the session's panes, one at a time, in
+xterm.js. Log in with the token; a daemon without one keeps the door shut,
+and `gctd token rotate` logs every browser out. On a phone, Add to Home
+Screen makes it an app, with a key bar for esc, tab, ctrl and arrows.
+
+- TLS 1.3 with X25519MLKEM768 only, same as everything else. Current
+  Chrome, Firefox and Safari (iOS/macOS 26) speak it; older ones fail the
+  handshake rather than fall back.
+- The self-signed cert lives in `net/web.der`. The daemon logs its SHA-256;
+  check it against the browser's warning once. iOS wants it trusted
+  (Settings ▸ General ▸ About ▸ Certificate Trust) before it installs the app.
+- A pane is shown at the size the canvas gave it, font scaled to fit. `fit`
+  resizes it to your screen until you leave it, then gives the size back.
+- Wrong tokens wait their turn: one guess a second, from everyone combined.
+
 ## Rules
 
 - Remote panes are PTYs on the remote; scrollback, resize, groups and
@@ -125,8 +237,7 @@ canvas ─► local gctd ─ your session ─┬─ local pty
   reconnect; one whose owner never returns goes after 7 days. `gctd list` on
   the host shows them as `guest-of=`; `gctd close <id>` kills one.
 - Attaching to a host's session needs only the canvas to reach it, but "New
-  remote pane" needs *your daemon* to. Behind a bastion, `proxy` is used by
-  both.
+  remote pane" needs *your daemon* to. Both read the same `[host.*]`.
 - On macOS the daemon runs inside its own background app, `GCT Daemon.app` (in
   the canvas bundle, no Dock icon). macOS ties a process's LAN access to the app
   that started it, so a daemon started by the canvas lost its peer links the
@@ -142,8 +253,10 @@ canvas ─► local gctd ─ your session ─┬─ local pty
 ## CLI against a remote
 
 ```sh
-gctd --tcp=192.168.1.38:7420 --token=<token> list   # env: GCT_TCP, GCT_TOKEN
-gctd --port=7420 --token=<token>                    # serve; env: GCT_PORT, GCT_TOKEN
+gctd --remote=enterprise list                 # a [host.<name>]; env: GCT_REMOTE
+gctd --remote=gct1… --token=<token> list      # a ticket; env: GCT_TOKEN
+gctd --remote="ssh user@host" list            # over ssh
+gctd --port=7420                              # serve; env: GCT_PORT, GCT_RELAY, GCT_RELAY_HOST
 ```
 
 Paths honor `$HOME` first; `GCT_HOME` overrides the base dir (Linux default

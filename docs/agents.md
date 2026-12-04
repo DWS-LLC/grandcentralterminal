@@ -10,17 +10,19 @@ can still read it back. The full agent guide is `gctd agent show`.
 ## CLI
 
 ```sh
-gctd open name=build size=640,360 cmd="make -j8"   # pane around the working one, prints id
-gctd open name=log size=900,640 cmd="tail -f x.log"   # sized for the job
+gctd open name=build job=server cmd="make -j8"   # pane around the working one, prints id
+gctd open name=log job=log cmd="tail -f x.log"   # sized for the job, in cells
+gctd open name=sub job=agent cmd="claude ..."   # a subagent you can follow (cells=cols,rows for custom)
+gctd open name=a job=agent worktree=feat-a cmd="claude ..."   # in branch feat-a's worktree (../<repo>-feat-a), made on first use
 gctd open name=tests side=right size=50%,100% cmd="pytest -q"   # which edge of the caller, and a share of it
-gctd open --keep-open name=t size=640,360 cmd="make test"   # stays (dimmed) after it ends, so dump still works
-gctd open name=mon hud=top-left size=340,120 cmd="..."   # docked to the screen: a HUD (see below)
+gctd open --keep-open name=t job=server cmd="make test"   # stays (dimmed) after it ends, so dump still works
+gctd open name=mon hud=top-left job=column cmd="..."   # docked to the screen: a HUD (see below)
 gctd hud $ID on|off [corner=..] [size=w,h]   # dock an existing pane, or send it back to the canvas
-gctd open name=db host=prod size=640,360   # runs on a [host.prod] peer
+gctd open name=db host=prod job=server   # runs on a [host.prod] peer
 gctd list [--json]                    # panes + groups; --json is the stable form
 gctd inspect [$ID] [--json]           # one pane in full (default: the caller)
 gctd hosts                            # peers this daemon dials, up or down
-gctd open --wait size=640,360 cmd="make test"      # block, exit with the command's status
+gctd open --wait job=server cmd="make test"      # block, exit with the command's status
 gctd wait $ID                         # same, for a pane already running
 gctd dump $ID limit=4000 --strip-ansi # scrollback tail as readable text
 gctd send $ID "make test"             # type into the pane (+ newline)
@@ -54,10 +56,25 @@ name or prefix that matches several panes changes nothing: the candidates are
 listed and the exit status is 3. `dump` reads the daemon's 8 MiB VT ring read-only, so poll it
 to follow a task; `--strip-ansi` scrubs escapes. `cmd=` runs through the login
 shell (real syntax: `&&`, pipes, quotes) and the pane exits when the command
-does (`; exec zsh` keeps it open). `size=w,h` (world points) is required from a
-pane, or `rect=`: the caller's own size is never the default, so size it for
-the job: `480,240` for builds and servers, `900,640` for log tails.
-`size=33%,100%` is a share of the caller, and `side=` picks its edge.
+does (`; exec zsh` keeps it open).
+
+Every `open` needs exactly one size; there is no default. `job=` sizes by what
+the pane is for, in cells:
+
+| `job=` | cols x rows | for |
+|---|---|---|
+| `agent` | 100x50 | a subagent you follow along |
+| `log` | 160x40 | log tails, wide lines |
+| `server` | 100x30 | dev servers, builds |
+| `progress` | 100x20 | progress monitors, wide bars |
+| `column` | 40x80 | agent or stat monitors, a tall column |
+
+`cells=cols,rows` for anything else. `size=w,h` is world points (`size=120,30`
+is a titlebar, not 120x30 cells), `size=33%,100%` a share of the caller, and
+`side=` picks its edge. No pane is ever under 20x20 cells, HUDs included:
+`open`, `move` and `hud` refuse it, and anything else (Lua, older clients,
+saved layouts, drags) is grown to it. Cell size follows your font; the canvas
+reports it to the daemon.
 
 ### HUDs
 
@@ -66,14 +83,14 @@ moves or zooms it, and it stays up across sessions. Agents use one for a small
 stat monitor, a chart or a log watcher the user glances at while working.
 
 ```sh
-gctd open name=errors hud=bottom-left size=560,160 \
+gctd open name=errors hud=bottom-left job=progress \
   cmd="tail -F app.log | grep --line-buffered -E 'ERROR|WARN'"
 ```
 
 `hud=` takes a corner (`top-left`, `bottom-left`, `top-right`, `bottom-right`);
-`dx=` and `dy=` set the gap from it (default 16). `size=w,h` is screen points,
-titlebar included, at least `160,120`; `%`, `side=`, `rect=` and `group=` are
-refused. A HUD never takes focus. `⌘⇧F` locks the focused pane to the screen
+`dx=` and `dy=` set the gap from it (default 16). Size it with `job=` or
+`cells=` like any pane, or `size=w,h` in screen points, titlebar included; 20x20
+cells at least. `%`, `side=`, `rect=` and `group=` are refused. A HUD never takes focus. `⌘⇧F` locks the focused pane to the screen
 (and releases a focused HUD), and `⌘⇧O` hides or shows every HUD. `gctd list
 --json` carries each one's `hud` corner, insets and size. `gctd agent show` has
 tested recipes for stats, log watchers and sparkline charts.
@@ -84,7 +101,7 @@ tested recipes for stats, log watchers and sparkline charts.
 
 ```sh
 gctd list --json | jq -r '.panes[] | select(.exited | not) | .name'
-gctd open --wait name=t size=640,360 cmd="pytest -q" || echo "tests failed: $?"
+gctd open --wait name=t job=server cmd="pytest -q" || echo "tests failed: $?"
 ```
 
 `wait` and `open --wait` leave with the program's own status (`n` for
@@ -130,9 +147,11 @@ Two things get installed:
   prints the guide from the installed `gctd`. Upgrading gctd updates what
   agents know; nothing to reinstall.
 - **The hooks.** `SessionStart` runs `gctd agent context`, one line saying
-  which pane the agent is in, so it doesn't spend a call finding out. Claude
-  Code also gets `Notification` and `Stop` hooks (`gctd notify self --hook`)
-  that ping you when a session needs input or finishes.
+  which pane the agent is in and the `job=` sizes, so it doesn't spend a call
+  finding out. Claude Code also gets `Notification` and `Stop` hooks (`gctd
+  notify self --hook`) that ping you when a session needs input or finishes,
+  and a `PreToolUse` hook on Bash (`gctd agent guard`) that denies
+  `run_in_background` inside a pane and hands back the `gctd open` to use.
 
 | Agent | `--agent` | Skill | Hooks |
 |---|---|---|---|
@@ -152,7 +171,8 @@ file is rewritten with sorted keys). A file that isn't valid JSON is left
 alone and reported `failed`. Rerunning reports current items as `unchanged`
 and migrates older entries in place. Every hook ends in `|| exit 0` and has a
 timeout: daemon down, wedged, or an unexecable binary means no context, never
-an error, never a blocked start. The hook prints nothing outside a GCT pane.
+an error, never a blocked start. The hooks print nothing outside a GCT pane;
+the guard lets everything through there, and when the daemon is down.
 
 Hooks only run in sessions that start after setup. Codex asks you to approve a
 new or changed hook with `/hooks`; Claude Code skips hooks until you trust the

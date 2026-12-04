@@ -77,7 +77,14 @@ extension CanvasView: CanvasConnDelegate {
             // is local-only until unzoom (restore persists it), so never let
             // the broadcast shrink it back to the saved rect mid-zoom.
             if zoomSavedPane == m.id { panes[m.id]?.syncMetaOnly(m); return }
-            panes[m.id]?.update(meta: m)
+            // Our own aims echo back; anything else glides there.
+            let to = PaneRect(id: m.id, rect: m.rect)
+            var keep = m
+            keep.rect = panes[m.id].map { NSRectOverlap.from(worldFrame($0)) } ?? m.rect
+            panes[m.id]?.update(meta: keep, frame: .keep)
+            if !isHeld(m.id), !isOwnEcho(to) { glidePanes([to], origin: .daemon) }
+            // gctd move, lua, other clients: none of them know cells.
+            floorPane(m.id)
             autoNameRefresh.schedule()
             refreshGroupViews()
             restackFloating()
@@ -387,9 +394,11 @@ extension CanvasView: CanvasConnDelegate {
         guard remoteRetry.begin(h.name) else { return false }
 
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let conn = HostHub.dial(h)
-            if conn == nil {
-                NSLog("[gct] remote host \(h.name) (\(h.host):\(h.port)) unreachable (retrying every \(Int(RemoteRetry.interval))s)")
+            var conn: CanvasConn?
+            do {
+                conn = try HostHub.dial(h)
+            } catch {
+                NSLog("[gct] remote host \(h.name) (\(h.shown)): \(error) (retrying every \(Int(RemoteRetry.interval))s)")
             }
 
             DispatchQueue.main.async {
@@ -406,7 +415,7 @@ extension CanvasView: CanvasConnDelegate {
                     return
                 }
                 self.hub.adopt(conn, as: h.name, delegate: self)
-                NSLog("[gct] remote host \(h.name) (\(h.host):\(h.port)) connected")
+                NSLog("[gct] remote host \(h.name) (\(h.shown)) connected")
             }
         }
         return true
@@ -496,7 +505,7 @@ extension CanvasView: GhosttyAppDelegate {
         if let pane = anyPane(host.paneID) {
             var m = pane.meta
             m.title = title
-            pane.update(meta: m)
+            pane.update(meta: m, frame: .keep)
             pane.reportedTitle = title
             autoNameRefresh.schedule()
         }
@@ -510,7 +519,7 @@ extension CanvasView: GhosttyAppDelegate {
         guard let pane = anyPane(host.paneID) else { return }
         var m = pane.meta
         m.cwd = pwd
-        pane.update(meta: m)
+        pane.update(meta: m, frame: .keep)
         hub.paneCwd(PaneCwd(id: host.paneID, cwd: pwd))
     }
 
@@ -543,12 +552,7 @@ extension CanvasView: GhosttyAppDelegate {
         anyPane(host.paneID)?.linkPreview = url
     }
 
-    // Schemeless = file path (`~/x`, `/tmp/y`), like Ghostty's own app.
     func surfaceOpen(_ host: SurfaceHost, _ url: String) {
-        if let u = URL(string: url), u.scheme != nil {
-            NSWorkspace.shared.open(u)
-            return
-        }
-        NSWorkspace.shared.open(URL(fileURLWithPath: (url as NSString).expandingTildeInPath))
+        openLink(url, from: host.paneID)
     }
 }

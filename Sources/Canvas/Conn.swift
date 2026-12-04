@@ -44,19 +44,17 @@ final class CanvasConn: @unchecked Sendable {
         self.owner = owner
     }
 
-    init?(tcpHost: String, port: UInt16, token: String, owner: String, proxy: String = "") {
-        let fd = proxy.isEmpty
-            ? connectTCP(host: tcpHost, port: port)
-            : connectSSHProxy(proxy: proxy, host: tcpHost, port: port)
-        guard fd >= 0 else { return nil }
+    // Another machine's daemon, over a link RemoteLink already made: gctnet
+    // checked the token, or ssh checked you. Takes the fd either way.
+    init?(remote fd: Int32, owner: String) {
         conn = Conn(fd: fd)
         self.owner = owner
-        _ = conn.send(tag: .hello, json: Hello(token: token.isEmpty ? nil : token))
-        // Gate early: a bad token gets errorReply, never a welcome.
+        _ = conn.send(tag: .hello, json: Hello())
+        // Gate early: no welcome, no session.
         // Don't block long — the read thread reports connClosed on drop.
         // Broadcasts can beat the welcome (the daemon joins us before
         // building it); the welcome supersedes them, so skip ahead.
-        // Bounded: a port that accepts but never answers (wrong service,
+        // Bounded: a link that opens but never answers (ssh still asking,
         // wedged gctd) would otherwise park the dial thread forever.
         conn.setReadTimeout(Self.handshakeTimeout)
         var first = conn.readFrame()
@@ -67,14 +65,23 @@ final class CanvasConn: @unchecked Sendable {
 
         // EOF or timeout (failed ssh hop, silent peer): reject it.
         guard let first, first.tag == .welcome || first.tag == .paneList,
-              let _: Welcome = first.decode() else { return nil }
+              let _: Welcome = first.decode() else {
+            conn.close()
+            return nil
+        }
         pendingWelcome = first
     }
 
-    // Covers an ssh proxy hop's auth, not just a direct round-trip.
+    // Covers ssh's auth, not just a direct round-trip.
     private static let handshakeTimeout = 10
 
-    // First frame already consumed by the TCP gate above; start() emits
+    // File requests awaiting their reply, by reqID. Main thread only.
+    private var fileWaits = [String: (FileReply) -> Void]()
+    private static let fileTimeout: TimeInterval = 90
+    private static let staleDaemon = "this daemon is too old for files: relaunch it"
+    private static let hungUp = "the daemon hung up"
+
+    // First frame already consumed by the gate above; start() emits
     // it before entering the read loop.
     private var pendingWelcome: Frame?
 
@@ -83,6 +90,15 @@ final class CanvasConn: @unchecked Sendable {
     func close() {
         delegate = nil
         conn.close()
+        failFileWaits()
+    }
+
+    private func failFileWaits() {
+        let waits = fileWaits
+        fileWaits.removeAll()
+        for (reqID, done) in waits {
+            done(FileReply(reqID: reqID, error: Self.hungUp))
+        }
     }
 
     func start() {
@@ -99,7 +115,7 @@ final class CanvasConn: @unchecked Sendable {
                     self.handle(frame)
                 }
             }
-            DispatchQueue.main.async { [weak self] in guard let self else { return }; self.delegate?.connClosed(owner: self.owner) }
+            DispatchQueue.main.async { [weak self] in guard let self else { return }; self.failFileWaits(); self.delegate?.connClosed(owner: self.owner) }
         }).start()
     }
 
@@ -142,6 +158,8 @@ final class CanvasConn: @unchecked Sendable {
             if let r: TieRef = frame.decode() { delegate?.connTieExit(r.id, owner: owner) }
         case .peerState:
             if let p: PeerInfo = frame.decode() { delegate?.connPeerState(p, owner: owner) }
+        case .fileReply:
+            if let r: FileReply = frame.decode() { fileWaits.removeValue(forKey: r.reqID)?(r) }
         default:
             break
         }
@@ -185,6 +203,27 @@ final class CanvasConn: @unchecked Sendable {
         conn.send(tag: .reportEvent, json: e)
     }
     func paneCwd(_ req: PaneCwd) { conn.send(tag: .paneCwd, json: req) }
+
+    // A file to or from the pane's machine. `done` runs on main, once: the
+    // reply, the daemon hanging up, or the timeout. An old daemon drops the
+    // connection on an unknown tag, so it is refused here.
+    func paneFile(_ req: PaneFile, done: @escaping (FileReply) -> Void) {
+        assert(Thread.isMainThread)
+        guard peerVersion >= FileProtoVersion else {
+            done(FileReply(reqID: req.reqID, error: Self.staleDaemon))
+            return
+        }
+
+        fileWaits[req.reqID] = done
+        // Encoding 16 MiB as base64 is not for the main thread.
+        DispatchQueue.global(qos: .userInitiated).async { [conn] in
+            _ = conn.send(tag: .paneFile, json: req)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.fileTimeout) { [weak self] in
+            self?.fileWaits.removeValue(forKey: req.reqID)?(
+                FileReply(reqID: req.reqID, error: PaneFileNote.timedOut))
+        }
+    }
     func setFloating(_ req: SetFloating) { conn.send(tag: .setFloating, json: req) }
     // An old daemon drops the connection on an unknown tag.
     var supportsHud: Bool { peerVersion >= HudProtoVersion }

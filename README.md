@@ -80,7 +80,7 @@ daemon, static, runs on any distro. Put its panes on your Mac's canvas with
 
 ```sh
 V=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/DWS-LLC/grandcentralterminal/releases/latest | sed 's|.*/v||'); mkdir -p ~/.local/bin && curl -fsSL "https://github.com/DWS-LLC/grandcentralterminal/releases/download/v$V/gctd-$V-linux-$(uname -m).tar.gz" | tar -xz -C ~/.local/bin
-gctd --port=7420 --token=<token>
+gctd --port=7420 & gctd token rotate; gctd ticket
 ```
 
 ![Three remote hosts in formation around local panes](docs/media/remote.jpg)

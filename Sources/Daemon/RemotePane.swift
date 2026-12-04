@@ -73,6 +73,19 @@ final class RemotePane: Pane {
         link.resize(id, cols: cols, rows: rows)
     }
 
+    // The file lives where the pty does: hand the request to that daemon,
+    // under the guest's id there.
+    func file(_ req: PaneFile, done: @escaping PeerFileDone) {
+        guard let (link, id) = route() else {
+            done(FileReply(reqID: req.reqID, error: PeerError.offline.description))
+            return
+        }
+
+        var out = req
+        out.id = id
+        link.file(out, done: done)
+    }
+
     // Closing the proxy closes the guest. A dead link can't deliver it; the
     // host reaps that guest on the next reconcile.
     override func terminate() {

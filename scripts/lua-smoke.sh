@@ -15,12 +15,16 @@ D=$(mktemp -d)
 cd "$D" || exit 1
 export GCT_HOME="$D" GCT_SOCK=s GCT_STATE="$D/state.json" GCT_PID="$D/pid" GCT_CONFIG_DIR="$D/cfg" GCT_PANE_ID=
 mkdir -p cfg peer/cfg
-# A peer for gct.server: a second daemon on a free TCP port, dialed from config.toml.
-PEER_PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-printf '[host.bee]\nhost = "127.0.0.1"\nport = %s\ntoken = "tok"\n' "$PEER_PORT" > cfg/config.toml
+# A peer for gct.server: a second daemon on gctnet (free UDP port, its relay
+# on loopback), dialed by ticket from config.toml.
+free_port() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+PEER_PORT=$(free_port)
 ( cd peer && GCT_HOME="$D/peer" GCT_SOCK=p GCT_STATE="$D/peer/state.json" GCT_PID="$D/peer/pid" \
-  GCT_CONFIG_DIR="$D/peer/cfg" GCT_PORT="$PEER_PORT" GCT_TOKEN=tok "$BIN/gctd" >../peer.log 2>&1 & )
+  GCT_CONFIG_DIR="$D/peer/cfg" GCT_PORT="$PEER_PORT" GCT_RELAY="$(free_port)" GCT_RELAY_HOST=127.0.0.1 \
+  GCT_BEACON=0 GCT_TOKEN=tok "$BIN/gctd" >../peer.log 2>&1 & )
 for _ in $(seq 100); do [ -S peer/p ] && break; sleep 0.05; done
+PEER_TICKET=$(cd peer && GCT_SOCK=p GCT_CONFIG_DIR="$D/peer/cfg" "$BIN/gctd" ticket 2>/dev/null)
+printf '[host.bee]\nticket = "%s"\ntoken = "tok"\n' "$PEER_TICKET" > cfg/config.toml
 ( "$BIN/gctd" >daemon.log 2>&1 & )
 for _ in $(seq 100); do [ -S s ] && break; sleep 0.05; done
 [ -S s ] || { echo "daemon did not start"; cat daemon.log; exit 1; }
@@ -107,8 +111,11 @@ lua canvas-verbs '[{},{},{}]' 0 -e 'return {gct.camera{zoom=1}, gct.font{delta=1
 lua client-queue '{}' 0 -e 'return gct.client.queue("fit-all")'
 lua session-unknown true 0 -e 'local ok,err=gct.session{name="nowhere"}; return err:find("no such session",1,true)~=nil'
 # Far from every other test pane, so nothing is in the way below it.
-G lua -e 'gct.pane.open{name="anchor",cmd="sleep 30",rect={x=100000,y=100000,w=400,h=300}}' > /dev/null
+G lua -e 'gct.pane.open{name="anchor",cmd="sleep 30",rect={x=100000,y=100000,w=400,h=800}}' > /dev/null
 lua place-below '[true,true,true]' 0 --pane anchor -e 'local p=gct.pane.open{side="below",size="100%,50%",cmd="sleep 30"}; local a=gct.pane.inspect{pane="anchor"}.rect; local b=gct.pane.inspect{pane=p.pane_id}.rect; return {b.y+b.h==a.y,b.w==a.w,b.h==a.h/2}'
+# worktree: the pane lands in branch feat-wt's checkout beside the repo.
+git init -q repo && git -C repo -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+lua worktree true 0 -e 'local p=gct.pane.open{name="wt",cmd="sleep 30",cwd="'"$D"'/repo",worktree="feat-wt"}; local cwd=gct.pane.inspect{pane=p.pane_id}.cwd; gct.pane.close{pane=p.pane_id}; return cwd:sub(-12)=="repo-feat-wt"'
 lua ctx-default '["anchor",true]' 0 --pane anchor -e 'return {gct.pane.inspect{}.name, gct.pane_id~=nil}'
 
 # Canvas-only events: the canvas reports them, the daemon relays them to

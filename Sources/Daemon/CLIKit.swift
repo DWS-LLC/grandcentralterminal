@@ -61,6 +61,7 @@ let staleDaemon = "daemon predates wait (proto < \(WaitProtoVersion)); relaunch 
 let staleVerbs = "daemon predates font and session (proto < \(CanvasVerbProtoVersion)); relaunch the app to refresh it"
 let staleKeepOpen = "daemon predates keep-open (proto < \(KeepOpenProtoVersion)); relaunch the app to refresh it"
 let staleHud = "daemon predates HUD panes (proto < \(HudProtoVersion)); relaunch the app to refresh it"
+let staleWorktree = "daemon predates worktree= (proto < \(WorktreeProtoVersion)); relaunch the app to refresh it"
 let hudUsage = "hud <pane> on|off [corner=top-left] [size=w,h] [dx=..] [dy=..]"
 let stalePeers = "daemon predates hosts (proto < \(PeerProtoVersion)); relaunch the app to refresh it"
 

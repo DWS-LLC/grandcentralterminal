@@ -12,8 +12,10 @@ final class Remote: @unchecked Sendable {
     var subs = Set<PaneID>()
     // Attaching panes: live output parks here while the replay goes out.
     var backlog = [PaneID: [Data]]()
-    // Unix peers start trusted; TCP peers become trusted only after the
-    // token hello. Untrusted peers get one hello chance, then dropped.
+    // How it reached us. Only the local socket may read or change the token.
+    let link: Link
+    // Unix peers start trusted; network peers (gctnet already checked their
+    // token) after their hello says who they are.
     var trusted = true
     // A peer daemon's id when this link hosts its guest panes (Hello.owner);
     // nil for UI and CLI clients.
@@ -25,18 +27,26 @@ final class Remote: @unchecked Sendable {
     var keymapToken: String?
     // The same for the command palette entries it published.
     var paletteToken: String?
-    init(conn: Conn) { self.conn = conn }
+    init(conn: Conn, link: Link) { self.conn = conn; self.link = link }
+}
+
+enum Link {
+    case local  // the unix socket: same machine, same user
+    case net    // gctnet: another machine, admitted by token
 }
 
 final class Server {
     private let state: StateStore
     private let sockPath: String
-    // Optional TCP listener for remote canvases (nil = unix only).
-    // token gates TCP: every TCP peer's first frame must be a hello
-    // carrying it (unix peers are trusted, no token needed).
-    private let tcpPort: UInt16?
-    private let token: String
-    private let lock = NSLock()  // guards panes + groups + remotes
+    // The network side: nil = this machine only. In serve role other
+    // machines link in; in either role this daemon dials its peers.
+    private let net: NetNode?
+    private let netRole: NetNode.Role
+    // Who gets in over the network; see TokenStore. Guarded by lock.
+    private var token: String
+    private var tokenSource: TokenSource
+    private let tokenStore: TokenStore
+    private let lock = NSLock()  // guards panes + groups + remotes + token
 
     private var panes = [PaneID: Pane]()
     // Closed/exited panes whose child housekeep hasn't waitpid'd yet.
@@ -74,16 +84,23 @@ final class Server {
     private var stopping = false
     // Canvas window-gap (LayoutPolicy); floor for every placement.
     private var layoutGap: Double = 0
+    // Canvas cell size (LayoutPolicy): the floor for every pane and HUD.
+    private var cells = CellMetrics.fallback
+    private var cellsReported = false
     private static let maxGap: Double = 256
     private static let maxTitleClearance: Double = 256
 
-    init(state: StateStore, sockPath: String, tcpPort: UInt16? = nil,
-         token: String = "", daemonID: String) {
+    init(state: StateStore, sockPath: String, net: NetNode?, netRole: NetNode.Role,
+         token: String, tokenSource: TokenSource, tokenStore: TokenStore, daemonID: String) {
         self.state = state
         self.sockPath = sockPath
-        self.tcpPort = tcpPort
+        self.net = net
+        self.netRole = netRole
         self.token = token
-        self.peers = PeerSet(ownerID: daemonID)
+        self.tokenSource = tokenSource
+        self.tokenStore = tokenStore
+        net?.setToken(token)
+        self.peers = PeerSet(ownerID: daemonID, net: net)
         self.autoload = ScriptAutoload(sock: sockPath, statePath: statePath)
     }
 
@@ -174,8 +191,9 @@ final class Server {
             RunLoop.current.run()
         }).start()
 
-        if let port = tcpPort {
-            Thread(block: { [weak self] in self?.runTCPListener(port) }).start()
+        // Client role too: the web door hands its sessions over here.
+        if let net {
+            Thread(block: { [weak self] in self?.runNetListener(net) }).start()
         }
         peers.start(delegate: self)
 
@@ -187,28 +205,27 @@ final class Server {
                 return
             }
             _ = fcntl(cfd, F_SETFD, FD_CLOEXEC)
-            // Unix peers are trusted; TCP peers gate on the token below.
-            acceptConn(cfd, trusted: true)
+            acceptConn(cfd, link: .local)
         }
     }
 
     // Shared accept path: registers the peer, spawns its serve thread.
-    // TCP callers pass trusted: false so serve() demands the token first.
+    // Network peers join only once their hello says who they are.
     // arrangePanes applies client rects as-is; reject NaN/inf and empty ones.
     private static func sane(_ r: Rect) -> Bool {
         r.x.isFinite && r.y.isFinite && r.w.isFinite && r.h.isFinite && r.w > 0 && r.h > 0
     }
 
-    private func acceptConn(_ cfd: Int32, trusted: Bool) {
-        let remote = Remote(conn: Conn(fd: cfd))
-        remote.trusted = trusted
-        if trusted {
+    private func acceptConn(_ cfd: Int32, link: Link) {
+        let remote = Remote(conn: Conn(fd: cfd), link: link)
+        remote.trusted = link == .local
+        if remote.trusted {
             join(remote)
         }
         Thread(block: { [weak self] in self?.serve(remote) }).start()
     }
 
-    // Broadcasts reach only peers in remotes: TCP joins after its token.
+    // Broadcasts reach only peers in remotes: network peers join after hello.
     private func join(_ remote: Remote) {
         lock.lock()
         remotes.append(remote)
@@ -222,27 +239,21 @@ final class Server {
         lock.unlock()
     }
 
-    // Second listener for remote canvases (alongside the unix socket).
-    // Runs on its own thread; every accepted fd joins the same serve().
-    private func runTCPListener(_ port: UInt16) {
-        let fd = listenTCP(port: port)
-        guard fd >= 0 else { log("tcp listen on \(port) failed: \(errno)"); return }
-        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
-        log("tcp listening on \(port)")
+    // Other machines, through gctnet: each admitted peer's session stream
+    // arrives as an fd and joins the same serve() as the unix socket's.
+    private func runNetListener(_ net: NetNode) {
+        if netRole == .serve {
+            log("on the network: \(net.ticket)")
+        }
         // GCT_BEACON=0 keeps it off the LAN's "who is out there" list.
-        if ProcessInfo.processInfo.environment[beaconEnv] != "0" {
-            BeaconSender(port: port).start()
+        if netRole == .serve, ProcessInfo.processInfo.environment[beaconEnv] != "0" {
+            BeaconSender(ticket: { net.ticket }).start()
         }
-        while true {
-            let cfd = accept(fd, nil, nil)
-            if cfd < 0 {
-                if errno == EINTR { continue }
-                log("tcp accept failed: \(errno)")
-                return
-            }
-            _ = fcntl(cfd, F_SETFD, FD_CLOEXEC)
-            acceptConn(cfd, trusted: false)
+        while let arrival = net.accept() {
+            _ = fcntl(arrival.fd, F_SETFD, FD_CLOEXEC)
+            acceptConn(arrival.fd, link: .net)
         }
+        log("network listener stopped")
     }
 
     private func bindPath(_ addr: inout sockaddr_un, path: String) {
@@ -275,16 +286,14 @@ final class Server {
             dropPalette(palette)
         }
 
-        // TCP gate: the first frame must be a token hello. Unix peers
-        // skip this (trusted at accept). Wrong/missing token gets an
-        // errorReply and the connection drops — no welcome, no state.
+        // Network gate: gctnet admitted the token already; the first frame
+        // must still be a hello, which says whether a peer daemon is here.
         if !remote.trusted {
             guard let first = remote.conn.readFrame(),
                   (first.tag == .hello || first.tag == .listPanes),
-                  let h: Hello = first.decode(),
-                  h.token == token || token.isEmpty else {
+                  let h: Hello = first.decode() else {
                 _ = remote.conn.send(tag: .errorReply,
-                                     json: ErrorReply(message: "bad token"))
+                                     json: ErrorReply(message: "expected hello"))
                 return
             }
             remote.trusted = true
@@ -319,6 +328,14 @@ final class Server {
 
         case .killDaemon:
             shutdown()
+
+        case .netQuery:
+            guard let q: NetQuery = frame.decode() else { return }
+            answerNet(remote, q)
+
+        case .paneFile:
+            guard let req: PaneFile = frame.decode() else { return }
+            servePaneFile(remote, req)
 
         case .createPane:
             guard let req: CreatePane = frame.decode() else { return }
@@ -394,7 +411,8 @@ final class Server {
             // Policy comes from the client (allowOverlap flag); default
             // disallow preserves current behavior for old clients. Group
             // bounds always block non-members, regardless of the flag.
-            var rect = req.rect
+            // Lua and old CLIs don't know the floor: grow, don't refuse.
+            var rect = cells.floored(req.rect)
             let memberOf = groupOfLocked(req.id)
             let rects = paneRectsLocked()
             let metas = groupMetasLocked()
@@ -454,6 +472,10 @@ final class Server {
             layoutGap = min(max(req.gap, 0), Self.maxGap)
             if let c = req.titleClearance {
                 GroupGeometry.titleClearance = min(max(c, 0), Self.maxTitleClearance)
+            }
+            if let m = req.cells, m.cellW > 0, m.cellH > 0 {
+                cells = m
+                cellsReported = true
             }
 
         case .paneCwd:
@@ -640,7 +662,7 @@ final class Server {
 
             // Locked: floating, groupless, out of the layout. Released: it
             // stays floating and lands at the rect the client picked.
-            pane.meta.hud = req.hud
+            pane.meta.hud = req.hud.map(flooredLocked)
             pane.meta.rect = req.rect
             var left = Pruned()
             if req.hud != nil {
@@ -832,7 +854,8 @@ final class Server {
             .sorted { $0.id.uuid.uuidString < $1.id.uuid.uuidString }
             .map(\.meta), groups: Array(groups.values),
             ties: ties.values.sorted { $0.id < $1.id },
-            guests: visible, peers: peers.infos())
+            guests: visible, peers: peers.infos(),
+            cells: cellsReported ? cells : nil)
     }
 
     // MARK: Groups (all require `lock`)
@@ -1025,6 +1048,15 @@ final class Server {
         }
     }
 
+    // A HUD's size grown to the cell floor, like any pane.
+    private func flooredLocked(_ place: HudPlacement) -> HudPlacement {
+        var p = place
+        let f = cells.floor
+        p.w = max(p.w, f.w)
+        p.h = max(p.h, f.h)
+        return p
+    }
+
     private func createPane(_ requester: Conn, _ req: CreatePane) {
         // New panes are groupless unless joinGroup asks for admission
         // (directional split from a grouped pane). Joiners land FLUSH at
@@ -1039,6 +1071,9 @@ final class Server {
         let id = PaneID()
         let rect: Rect
         let gap = gapLocked(req.gap)
+        var req = req
+        req.rect = cells.floored(req.rect)
+        req.hud = req.hud.map(flooredLocked)
         if req.hud != nil {
             // A HUD has no world slot: nothing to dodge, nothing to join.
             rect = req.rect
@@ -1063,7 +1098,17 @@ final class Server {
             reserved[id] = rect
         }
         lock.unlock()
-        let cwd = req.cwd ?? NSHomeDirectory()
+        var cwd = req.cwd ?? NSHomeDirectory()
+        // A peer makes its own worktree, beside its own repo.
+        if let branch = req.worktree, req.host == nil {
+            do {
+                cwd = try Worktrees.ensure(branch, from: cwd)
+            } catch {
+                _ = requester.send(tag: .errorReply,
+                                   json: ErrorReply(message: "worktree \(branch): \(error)", reqID: req.reqID))
+                return
+            }
+        }
         var meta = PaneMeta(id: id, rect: rect, name: req.name,
                             cwd: cwd, host: LocalHost, title: nil, exited: false)
         meta.parent = req.parent
@@ -1489,6 +1534,51 @@ final class Server {
         }
     }
 
+    // `gctd ticket` / `gctd token`: local socket only. A new token goes to
+    // gctnet at once, which drops every peer that came in with the old one.
+    private func answerNet(_ remote: Remote, _ q: NetQuery) {
+        guard remote.link == .local else {
+            _ = remote.conn.send(tag: .errorReply, json: ErrorReply(message: "token: local socket only"))
+            return
+        }
+
+        var next: String?
+        switch q.action {
+        case .show:
+            next = nil
+        case .set:
+            next = q.token ?? ""
+        case .rotate:
+            next = TokenStore.random()
+        }
+
+        if let next {
+            do {
+                try tokenStore.save(next)
+            } catch {
+                _ = remote.conn.send(tag: .errorReply, json: ErrorReply(message: "\(error)"))
+                return
+            }
+            lock.lock()
+            token = next
+            // A launch flag still wins at the next launch; say so.
+            if tokenSource != .flag {
+                tokenSource = next.isEmpty ? .none : .file
+            }
+            lock.unlock()
+            net?.setToken(next)
+            log("token changed; network peers on the old one dropped")
+        }
+
+        let serving = netRole == .serve
+        let ticket = serving ? net?.ticket : nil
+        let relays = serving ? net?.relayLines ?? [] : []
+        lock.lock()
+        let info = NetInfo(ticket: ticket, relays: relays, token: token, source: tokenSource)
+        lock.unlock()
+        _ = remote.conn.send(tag: .netInfo, json: info)
+    }
+
     func shutdown() {
         lock.lock()
         // Serve threads keep running through the hangup grace; without
@@ -1507,6 +1597,35 @@ final class Server {
         autoload.stopAll()
         Pane.terminateAll(all)
         exit(0)
+    }
+
+    // A file to or from the machine a pane runs on: this one, or the peer
+    // that hosts its pty.
+    //
+    //   canvas ─paneFile─► here ─┬─ local pane ─► PaneFiles (this disk)
+    //                            └─ proxy pane ─► peer link ─► that daemon's PaneFiles
+    private func servePaneFile(_ remote: Remote, _ req: PaneFile) {
+        lock.lock()
+        let pane = paneLocked(req.id, for: remote)
+        let cwd = pane?.meta.cwd
+        lock.unlock()
+
+        guard let pane, let cwd else {
+            _ = remote.conn.send(tag: .fileReply, json: FileReply(reqID: req.reqID, error: "no such pane"))
+            return
+        }
+
+        if let proxy = pane as? RemotePane {
+            proxy.file(req) { reply in
+                _ = remote.conn.send(tag: .fileReply, json: reply)
+            }
+            return
+        }
+
+        // Off the read thread: a big file must not hold up this client's keys.
+        DispatchQueue.global().async {
+            _ = remote.conn.send(tag: .fileReply, json: PaneFiles.serve(req, cwd: cwd))
+        }
     }
 
     // MARK: Guests (this daemon hosts a pty for a peer's session)
@@ -1535,8 +1654,18 @@ final class Server {
         let asked = req.cwd.flatMap {
             FileManager.default.fileExists(atPath: $0, isDirectory: &isDir) && isDir.boolValue ? $0 : nil
         }
+        var cwd = asked ?? NSHomeDirectory()
+        if let branch = req.worktree {
+            do {
+                cwd = try Worktrees.ensure(branch, from: cwd)
+            } catch {
+                _ = requester.conn.send(tag: .errorReply, json: ErrorReply(
+                    message: "worktree \(branch): \(error)", reqID: req.reqID))
+                return
+            }
+        }
         var meta = PaneMeta(id: PaneID(), rect: req.rect, name: req.name,
-                            cwd: asked ?? NSHomeDirectory(), host: LocalHost,
+                            cwd: cwd, host: LocalHost,
                             title: nil, exited: false)
         meta.guestOf = owner
         let pane = Pane(meta: meta, command: req.command)
@@ -1639,7 +1768,8 @@ final class Server {
             return
         }
 
-        let ask = CreatePane(rect: meta.rect, cwd: req.cwd, name: req.name, command: req.command)
+        let ask = CreatePane(rect: meta.rect, cwd: req.cwd, name: req.name, command: req.command,
+                             worktree: req.worktree)
         link.create(ask) { [weak self] result in
             guard let self else { return }
 

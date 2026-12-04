@@ -138,14 +138,18 @@ final class PaneView: NSView {
     // Daemon rects arrive pre-resolved (the daemon arbitrates layout):
     // apply as-is. The != guard breaks the echo loop (our own setRect ->
     // movePane -> broadcast -> update). Must run on main (frame mutation).
-    // INVARIANT: meta.rect == frame, except while zoomed (setZoomFrame).
-    func update(meta: PaneMeta) {
+    // INVARIANT: meta.rect == frame, except while zoomed (setZoomFrame)
+    // or gliding (showFrame).
+    // `.keep` leaves the frame to the caller: the canvas glides it there.
+    enum FrameSync { case apply, keep }
+
+    func update(meta: PaneMeta, frame sync: FrameSync = .apply) {
         let r = NSRect(x: meta.rect.x, y: meta.rect.y,
                        width: meta.rect.w, height: meta.rect.h)
         // A zoomed pane's frame is the local fullscreen; meta.rect keeps
         // the real one until unzoom. A HUD's frame comes from its screen
         // placement; meta.rect is the world rect it returns to.
-        if r != frame, !isZoomed, meta.hud == nil {
+        if sync == .apply, r != frame, !isZoomed, meta.hud == nil {
             assert(Thread.isMainThread, "update(meta:) off main")
             setRect(r, notifySurface: true)
         }
@@ -184,6 +188,18 @@ final class PaneView: NSView {
     // world rect in meta stays put for when the HUD is released.
     func setHudFrame(_ rect: NSRect) {
         setZoomFrame(rect)
+    }
+
+    // Mid-glide: the frame on screen, while meta.rect already holds where
+    // it lands. The terminal keeps its grid until then.
+    func showFrame(_ rect: NSRect) {
+        frame = rect
+        layoutChrome()
+    }
+
+    // Where a glide lands; the frame follows on its own.
+    func aim(_ rect: Rect) {
+        meta.rect = rect
     }
 
     func setRect(_ rect: NSRect, notifySurface: Bool) {

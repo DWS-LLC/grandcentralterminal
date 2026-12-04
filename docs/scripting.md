@@ -48,7 +48,7 @@ end)
 A value the script returns prints as JSON; returning nothing prints nothing. An
 uncaught error prints and exits 1. With `gct.on` handlers or timers the script
 stays up until `gct.stop(code)`, `--for`, `^C` (130) or the daemon going away
-(4). `--tcp host:port --token ...` aims it at a remote daemon like any other
+(4). `--remote <host name | ticket | ssh dest>` aims it at a remote daemon like any other
 verb.
 
 `gct.stop(code)` leaves at once, even inside a `pcall`.
@@ -62,7 +62,7 @@ acts for: its own, or inside a handler the pane the event came from.
 
 | Call | |
 |---|---|
-| `gct.pane.open{cmd, name, cwd, side, size, rect, group, parent, host, keep_open, hud, dx, dy}` | like `gctd open`. Returns `{pane_id}`. `side` is `right`, `left`, `above` or `below`; `size` is `"w,h"` or `"33%,100%"`. `hud` (`"top-left"`, `"bottom-left"`, `"top-right"`, `"bottom-right"`) docks it to the screen instead: it needs `size = "w,h"` in screen points, takes `dx`/`dy` for the gap from that corner, and refuses `side`, `rect` and `group` |
+| `gct.pane.open{cmd, name, cwd, side, job, cells, size, rect, group, parent, host, keep_open, hud, dx, dy, worktree}` | like `gctd open`. Returns `{pane_id}`. `side` is `right`, `left`, `above` or `below`; `job` is `agent`, `log`, `server`, `progress` or `column` (cells, see docs/agents.md), `cells` is `"cols,rows"`, `size` is `"w,h"` points or `"33%,100%"`; under 20x20 cells is grown to it. `hud` (`"top-left"`, `"bottom-left"`, `"top-right"`, `"bottom-right"`) docks it to the screen instead: it needs `job`, `cells` or `size = "w,h"` in screen points, takes `dx`/`dy` for the gap from that corner, and refuses `side`, `rect` and `group`. `worktree = "feat-x"` runs it in that branch's git worktree, made beside the repo on first use |
 | `gct.pane.close{pane}` / `rename{pane, name}` / `focus{pane}` | |
 | `gct.pane.send{pane, text, enter=true, paste=false}` | keys, not a command |
 | `gct.pane.dump{pane, limit, strip_ansi}` | `{text, truncated, dropped, bytes}` |
@@ -409,6 +409,27 @@ too, and is the way to develop one: saving any file in it restarts the plugin.
 
 A plugin runs with your permissions, `gct.exec` included. Read what you
 install.
+
+### Stock plugins
+
+Two ship inside gctd. `gctd plugin install stats` (or `quota`) writes one into
+`plugins/` like any other, pinned as `stock:<name>`; `update` rewrites it from
+the gctd you have now.
+
+| Plugin | HUD | `[plugin.<name>]` |
+|---|---|---|
+| `stats` | `gctd stats` per machine: CPU per core, memory, swap, GPU, load | `hosts = "a, b"` peers to watch too, `corner`, `cells`, `step` (points between stacked HUDs), `gctd` (the binary, if not on PATH) |
+| `quota` | `gctd quota`: Claude Code's 5h/7d windows and Codex's | `corner`, `cells`, `gctd` |
+
+Claude Code only tells its statusline how much is used, so point that at
+gctd, with your own command after it if you have one:
+
+```json
+"statusLine": { "type": "command", "command": "gctd agent statusline ~/.claude/statusline.sh" }
+```
+
+Codex is read from its newest session file (ChatGPT sign-in). Both are as of
+each agent's last reply.
 
 ## Coming from Rex
 

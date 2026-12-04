@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#16181d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="GCT">
+<title>GCT</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="stylesheet" href="/xterm.css">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+
+<form id="login" hidden>
+  <img src="/icon-192.png" alt="" width="72" height="72">
+  <h1>Grand Central Terminal</h1>
+  <input id="token" type="password" placeholder="token" autocomplete="current-password" autocapitalize="off" spellcheck="false" required>
+  <label><input id="remember" type="checkbox" checked> remember on this device</label>
+  <button type="submit">Connect</button>
+  <p id="login-note"></p>
+</form>
+
+<main id="app" hidden>
+  <header>
+    <button id="menu" title="Panes">☰</button>
+    <span id="title"></span>
+    <button id="fit" title="Resize the pane to this screen">fit</button>
+    <button id="new" title="New pane">＋</button>
+  </header>
+  <nav id="panes" hidden>
+    <ul id="pane-list"></ul>
+    <button id="logout">forget token</button>
+  </nav>
+  <section id="screen"><div id="term"></div></section>
+  <div id="keys">
+    <button data-send="esc">esc</button>
+    <button data-send="tab">tab</button>
+    <button data-mod="ctrl" id="ctrl">ctrl</button>
+    <button data-send="up">↑</button>
+    <button data-send="down">↓</button>
+    <button data-send="left">←</button>
+    <button data-send="right">→</button>
+    <button data-send="ctrl-c">^C</button>
+    <button data-send="pipe">|</button>
+    <button data-send="tilde">~</button>
+  </div>
+  <p id="status" hidden></p>
+</main>
+
+<script src="/xterm.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

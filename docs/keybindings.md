@@ -55,7 +55,7 @@ hotkey is the one exception, a system-wide key that can't be a sequence.
 
 | Key | Action | Config name |
 | --- | --- | --- |
-| `⌘C` / `⌘V` | copy selection (sends `^C` when nothing is selected) / paste | `copy`, `paste` |
+| `⌘C` / `⌘V` | copy selection (sends `^C` when nothing is selected) / paste; an image pastes as the path of a file holding it, on the pane's machine | `copy`, `paste` |
 | `⌘⇧S` | toggle window snapping (session-only, never moves panes) | `toggle-snapping` |
 | `⌘⇧R` | reload `config.toml` | `reload-config` |
 | `⌘⇧M` | move the focused pane to its nearest snap target (works with snapping off) | `move-window-to-snap` |

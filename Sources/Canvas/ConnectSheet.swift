@@ -3,11 +3,11 @@
 // typing: the ones you have, and the daemons that announced themselves.
 //
 //   ┌ Connect to Session ──────────────────────────┐
-//   │ [ 192.168.1.38:7420                      ⌄ ] │  ⌄ = what you connected to before
+//   │ [ gct1… or ssh me@box                    ⌄ ] │  ⌄ = what you connected to before
 //   │ Sessions:                                    │
 //   │ ┌──────────────────────────────────────────┐ │
-//   │ │ serenity    10.0.0.7:7420    Saved       │ │  a click fills the box,
-//   │ │ mac-studio  10.0.0.9:7420    On network  │ │  a double click connects
+//   │ │ serenity    ssh me@serenity  Saved       │ │  a click fills the box,
+//   │ │ mac-studio  10.0.0.9         On network  │ │  a double click connects
 //   │ └──────────────────────────────────────────┘ │
 //   │                         [ Cancel ] [Connect] │
 //   └──────────────────────────────────────────────┘
@@ -25,7 +25,7 @@ private let buttonGap: CGFloat = 12
 private let rowHeight: CGFloat = 22
 private let recentRows = 8
 private let sheetTitle = "Connect to Session"
-private let addressPlaceholder = "host or host:port"
+private let addressPlaceholder = "ticket (gct1…) or ssh user@host"
 private let listTitle = "Sessions:"
 private let nameColumn = "name"
 private let addressColumn = "address"
@@ -41,26 +41,16 @@ struct SessionChoice: Equatable {
     }
 
     let name: String
-    let host: String
-    let port: UInt16
+    let address: RemoteAddress
+    // The list's middle column: where a beacon came from, else the address.
+    let origin: String
     let source: Source
-
-    var address: String { hostPort(host, port) }
 }
 
 // Where to connect, and the name the list gave it (nil = typed by hand).
 struct ConnectTarget {
-    let host: String
-    let port: UInt16
+    let address: RemoteAddress
     let name: String?
-
-    var address: String { hostPort(host, port) }
-}
-
-// What goes in the address box: HostAddress.parse reads it back.
-func hostPort(_ host: String, _ port: UInt16) -> String {
-    let shown = host.contains(":") ? "[\(host)]" : host
-    return "\(shown):\(port)"
 }
 
 final class ConnectSheet: NSObject, NSTableViewDataSource, NSTableViewDelegate,
@@ -195,14 +185,14 @@ final class ConnectSheet: NSObject, NSTableViewDataSource, NSTableViewDelegate,
     // MARK: Answer
 
     @objc private func connectPressed() {
-        guard let parsed = HostAddress.parse(address.stringValue) else {
+        guard let parsed = RemoteAddress.parse(address.stringValue) else {
             NSSound.beep()
             return
         }
 
         // The list's name only counts while the box still says what the row did.
-        let name = picked?.address == address.stringValue ? picked?.name : nil
-        result = ConnectTarget(host: parsed.host, port: parsed.port, name: name)
+        let name = picked?.address.text == address.stringValue ? picked?.name : nil
+        result = ConnectTarget(address: parsed, name: name)
         close()
     }
 
@@ -224,13 +214,13 @@ final class ConnectSheet: NSObject, NSTableViewDataSource, NSTableViewDelegate,
     }
 
     private func refreshEnabled() {
-        connect.isEnabled = HostAddress.parse(address.stringValue) != nil
+        connect.isEnabled = RemoteAddress.parse(address.stringValue) != nil
     }
 
     // MARK: Address box
 
     func controlTextDidChange(_ obj: Notification) {
-        if picked?.address != address.stringValue {
+        if picked?.address.text != address.stringValue {
             picked = nil
             table.deselectAll(nil)
         }
@@ -261,7 +251,7 @@ final class ConnectSheet: NSObject, NSTableViewDataSource, NSTableViewDelegate,
         case nameColumn:
             label = NSTextField(labelWithString: choice.name)
         case addressColumn:
-            label = NSTextField(labelWithString: choice.address)
+            label = NSTextField(labelWithString: choice.origin)
             label.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
             label.textColor = .secondaryLabelColor
         default:
@@ -278,7 +268,7 @@ final class ConnectSheet: NSObject, NSTableViewDataSource, NSTableViewDelegate,
 
         let choice = rows[table.selectedRow]
         picked = choice
-        address.stringValue = choice.address
+        address.stringValue = choice.address.text
         refreshEnabled()
     }
 }

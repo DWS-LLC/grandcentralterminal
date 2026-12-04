@@ -1,10 +1,11 @@
-// Eases panes from where they are to where an arrange run put them.
+// Eases panes to new frames instead of popping them there.
 //
-//   run ──► tween (every tick, local frames only) ──► land (final rects)
+//   run ──► tween (every tick, frames only) ──► land (final rects, per batch)
 //
-// The daemon and the terminal surfaces hear about the move once, on land:
-// a mid-glide echo from the daemon would yank panes back to the end, and
-// reflowing a terminal 120 times a second is just rude.
+// Each pane flies on its own clock: a new target mid-flight bends from
+// wherever the pane is now, and the pane drops out of its old batch.
+// Panes started together land together. Terminals reflow once, on land:
+// reflowing 120 times a second is just rude.
 
 import AppKit
 import Common
@@ -15,31 +16,66 @@ struct GlideStep {
     var to: Rect
 }
 
-enum GlidePhase {
-    case tween
-    case land
-}
-
 final class PaneGlide {
     private static let tickRate = 1.0 / 120.0
     private static let minDuration = 0.01
 
-    private var timer: Timer?
-    private var steps = [GlideStep]()
-    private var started = 0.0
-    private var duration = 0.0
-    private var apply: (([PaneRect], GlidePhase) -> Void)?
+    private struct Flight {
+        var from: Rect
+        var to: Rect
+        var started: Double
+        var duration: Double
+        var batch: Int
+    }
 
-    // `apply` gets the rects for this tick, then the final ones on land.
+    private struct Batch {
+        var flying: Set<PaneID>
+        var landed: [PaneRect]
+        var land: ([PaneRect]) -> Void
+    }
+
+    // Every tick: where each flying pane is now.
+    var tween: (([PaneRect]) -> Void)?
+
+    private var timer: Timer?
+    private var flights = [PaneID: Flight]()
+    private var batches = [Int: Batch]()
+    private var nextBatch = 0
+
+    // Where a flying pane is headed; nil when it sits still.
+    func target(of id: PaneID) -> Rect? { flights[id]?.to }
+
+    // `land` gets the batch's final rects once its last pane arrives.
+    // A pane retargeted elsewhere first is left out of it.
     func run(_ steps: [GlideStep], duration: Double,
-             apply: @escaping ([PaneRect], GlidePhase) -> Void) {
-        finish()
+             land: @escaping ([PaneRect]) -> Void) {
         guard !steps.isEmpty else { return }
 
-        self.steps = steps
-        self.apply = apply
-        self.duration = max(duration, Self.minDuration)
-        started = CACurrentMediaTime()
+        let key = nextBatch
+        nextBatch += 1
+        batches[key] = Batch(flying: Set(steps.map(\.id)), landed: [], land: land)
+
+        let now = CACurrentMediaTime()
+        let secs = max(duration, Self.minDuration)
+        for s in steps {
+            leave(s.id)
+            flights[s.id] = Flight(from: s.from, to: s.to, started: now,
+                                   duration: secs, batch: key)
+        }
+        start()
+    }
+
+    // Jump everything to the end now. Anything that reads pane frames to
+    // start a drag calls it first and trusts what it sees.
+    func finish() {
+        for id in Array(flights.keys) {
+            arrive(id)
+        }
+        stopIfIdle()
+    }
+
+    private func start() {
+        guard timer == nil else { return }
 
         let t = Timer(timeInterval: Self.tickRate, repeats: true) { [weak self] _ in
             self?.tick()
@@ -48,34 +84,61 @@ final class PaneGlide {
         timer = t
     }
 
-    // Jump to the end now. No-op when nothing is gliding, so anything that
-    // reads pane frames can call it first and trust what it sees.
-    func finish() {
-        guard timer != nil else { return }
-        land()
-    }
-
-    private func tick() {
-        let t = min((CACurrentMediaTime() - started) / duration, 1)
-        if t >= 1 {
-            land()
-            return
-        }
-
-        let ease = t < 0.5 ? 2 * t * t : 1 - pow(-2 * t + 2, 2) / 2
-        apply?(steps.map { PaneRect(id: $0.id, rect: Self.lerp($0.from, $0.to, ease)) }, .tween)
-    }
-
-    private func land() {
-        let final = steps.map { PaneRect(id: $0.id, rect: $0.to) }
-        let done = apply
+    private func stopIfIdle() {
+        guard flights.isEmpty else { return }
 
         timer?.invalidate()
         timer = nil
-        steps = []
-        apply = nil
+    }
 
-        done?(final, .land)
+    private func tick() {
+        let now = CACurrentMediaTime()
+        var frames = [PaneRect]()
+        var done = [PaneID]()
+        for (id, f) in flights {
+            let t = min((now - f.started) / f.duration, 1)
+            if t >= 1 {
+                done.append(id)
+                continue
+            }
+
+            let ease = t < 0.5 ? 2 * t * t : 1 - pow(-2 * t + 2, 2) / 2
+            frames.append(PaneRect(id: id, rect: Self.lerp(f.from, f.to, ease)))
+        }
+
+        if !frames.isEmpty { tween?(frames) }
+        for id in done {
+            arrive(id)
+        }
+        stopIfIdle()
+    }
+
+    private func arrive(_ id: PaneID) {
+        guard let f = flights.removeValue(forKey: id),
+              var b = batches[f.batch] else { return }
+
+        b.flying.remove(id)
+        b.landed.append(PaneRect(id: id, rect: f.to))
+        settle(f.batch, b)
+    }
+
+    // Retargeted: out of its batch without landing there.
+    private func leave(_ id: PaneID) {
+        guard let f = flights.removeValue(forKey: id),
+              var b = batches[f.batch] else { return }
+
+        b.flying.remove(id)
+        settle(f.batch, b)
+    }
+
+    private func settle(_ key: Int, _ b: Batch) {
+        guard b.flying.isEmpty else {
+            batches[key] = b
+            return
+        }
+
+        batches.removeValue(forKey: key)
+        if !b.landed.isEmpty { b.land(b.landed) }
     }
 
     private static func lerp(_ a: Rect, _ b: Rect, _ t: Double) -> Rect {

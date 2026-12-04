@@ -1,12 +1,14 @@
 # Building and releasing
 
 Prereqs: Xcode (macOS SDK), [zig 0.17.0](https://ziglang.org/download/) on
-`PATH` (or `ZIG=/path/to/zig`), and the Metal Toolchain
-(`xcodebuild -downloadComponent MetalToolchain`, one-time).
+`PATH` (or `ZIG=/path/to/zig`), the Metal Toolchain
+(`xcodebuild -downloadComponent MetalToolchain`, one-time), and
+[Rust](https://rustup.rs) for gctnet.
 
 ```sh
 scripts/fetch-ghostty.sh  # once: clone ghostty at the pinned commit + patch
-make build                # libghostty (zig, incremental) + app bundle
+make build                # libghostty (zig, incremental) + gctnet + app bundle
+make net                  # gctnet alone (net/, Rust) -> lib/libgctnet.a
 make install              # sign (Developer ID) + /Applications +
                           # /usr/local/bin/gctd + harness skill install
 make uninstall clean      # remove /Applications copy; drop artifacts
@@ -24,7 +26,10 @@ running `gctd` in place. `swift build -c release` is safe.
 ```
 vendor/ghostty/          ghostty @ a3d8530d + patches/libghostty-external-io.patch
 patches/                 the external-IO delta (see patches/README.md)
-Sources/Common/          wire protocol + framed socket connection (unix + TCP)
+net/                     gctnet (Rust): iroh links, PQ TLS + identity, relay, tunnels, web door
+net/web/                 the browser client, built into gctd (xterm.js 6.0.0 vendored, MIT)
+Sources/CGCTNet/         its C header
+Sources/Common/          wire protocol, framed socket connection, NetNode (gctnet's Swift face)
 Sources/Daemon/          gctd: PTYs, panes, scrollback, persistence
 Sources/PtyExec/         setsid + TIOCSCTTY + exec helper (per-pane child)
 Sources/Canvas/          the AppKit app: camera, panes, switcher, input
@@ -37,7 +42,7 @@ docs/media/              README stills
 ```
 
 ```
-   ┌──────────────┐  unix socket / TCP   ┌─────────────────────┐
+   ┌──────────────┐ unix socket / gctnet ┌─────────────────────┐
    │ Canvas (app) │ ◄──────────────────► │ gctd                │
    │ libghostty   │   VT bytes, keys,    │ owns PTYs, 8 MiB    │
    │ Metal render │   resize, layout     │ scrollback, state   │

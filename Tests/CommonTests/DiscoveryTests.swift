@@ -2,32 +2,42 @@ import XCTest
 @testable import Common
 
 final class DiscoveryTests: XCTestCase {
-    func testBeaconRoundTrip() {
-        let wire = BeaconWire.encode(port: 7420, name: "mac studio")
-        let beacon = BeaconWire.decode(wire)
-        XCTAssertEqual(beacon?.port, 7420)
+    // A real ticket: only a node can mint one.
+    private func ticket() throws -> String {
+        try NetNode.dialer().ticket
+    }
+
+    func testBeaconRoundTrip() throws {
+        let mine = try ticket()
+        let beacon = BeaconWire.decode(BeaconWire.encode(ticket: mine, name: "mac studio"))
+        XCTAssertEqual(beacon?.ticket, mine)
         XCTAssertEqual(beacon?.name, "mac studio")
     }
 
     func testStrangersAreIgnored() {
         XCTAssertNil(BeaconWire.decode(Data("hello".utf8)))
-        XCTAssertNil(BeaconWire.decode(Data("gct1 notaport box".utf8)))
-        XCTAssertNil(BeaconWire.decode(Data("gct1 0 box".utf8)))
-        XCTAssertNil(BeaconWire.decode(Data("gct2 7420 box".utf8)))
+        XCTAssertNil(BeaconWire.decode(Data("gct1 7420 box".utf8)))
+        XCTAssertNil(BeaconWire.decode(Data("gct2 notaticket box".utf8)))
+        XCTAssertNil(BeaconWire.decode(Data("gct2 gct1aaaa box".utf8)))
     }
 
-    func testAddresses() {
-        XCTAssertEqual(HostAddress.parse("box")?.host, "box")
-        XCTAssertEqual(HostAddress.parse("box")?.port, GCTDefaultPort)
-        XCTAssertEqual(HostAddress.parse(" 10.0.0.5:9000 ")?.port, 9000)
-        XCTAssertEqual(HostAddress.parse("[::1]:9000")?.host, "::1")
-        XCTAssertEqual(HostAddress.parse("[::1]")?.port, GCTDefaultPort)
-        XCTAssertEqual(HostAddress.parse("fe80::1")?.host, "fe80::1")
-        XCTAssertNil(HostAddress.parse(""))
-        XCTAssertNil(HostAddress.parse("box:"))
-        XCTAssertNil(HostAddress.parse(":7420"))
-        XCTAssertNil(HostAddress.parse("box:0"))
-        XCTAssertNil(HostAddress.parse("a b"))
+    func testAddresses() throws {
+        let mine = try ticket()
+        XCTAssertEqual(RemoteAddress.parse(" \(mine)\n"), .ticket(mine))
+        XCTAssertEqual(RemoteAddress.parse("me@box"), .ssh("me@box"))
+        XCTAssertEqual(RemoteAddress.parse("ssh -J bastion box"), .ssh("-J bastion box"))
+        XCTAssertEqual(RemoteAddress.parse(RemoteAddress.ssh("me@box").text), .ssh("me@box"))
+        XCTAssertNil(RemoteAddress.parse(""))
+        XCTAssertNil(RemoteAddress.parse("a\nb"))
+    }
+
+    // Addresses come and go; the daemon a ticket names doesn't.
+    func testTicketKeyIsTheDaemon() throws {
+        let node = try NetNode.dialer()
+        let key = RemoteAddress.ticket(node.ticket).key
+        XCTAssertEqual(key, NetNode.ticketID(node.ticket))
+        XCTAssertNotEqual(key, RemoteAddress.ticket(try ticket()).key)
+        XCTAssertNil(NetNode.ticketID("me@box"))
     }
 
     func testNamesAreSafeToPutInATableHeader() {
@@ -45,8 +55,7 @@ final class DiscoveryTests: XCTestCase {
         let before = "# mine\nsnapping = true"
         try before.write(toFile: file, atomically: true, encoding: .utf8)
 
-        let host = PeerHost(name: "box", host: "10.0.0.5", port: 9000,
-                            token: "s\"3#cret", proxy: "me@bastion")
+        let host = PeerHost(name: "box", token: "s\"3#cret", ssh: "-J me@bastion box")
         try PeerConfig.append(host, color: "#f59e0b", to: file)
 
         let text = try String(contentsOfFile: file, encoding: .utf8)
@@ -56,7 +65,7 @@ final class DiscoveryTests: XCTestCase {
     }
 
     func testAppendRefusesAHeaderBreakingName() {
-        let host = PeerHost(name: "a]b", host: "10.0.0.5")
+        let host = PeerHost(name: "a]b", ssh: "me@box")
         XCTAssertThrowsError(try PeerConfig.append(host, to: "/dev/null"))
     }
 }

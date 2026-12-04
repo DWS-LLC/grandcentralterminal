@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `gctd open job=agent|log|server|progress|column` sizes a pane by what it's for, in cells (100x50, 160x40, 100x30, 100x20, 40x80); `cells=cols,rows` for the rest. Lua's `gct.pane.open` takes both. The canvas reports its cell size to the daemon, which hands it to the CLI.
+- Panes glide to where they're sent instead of popping there: `gctd move`, Lua, arrange and its undo, keyboard resize, snap, group joins, shoves, other clients' moves, the size floor, and daemon-moved HUDs. Over `camera-anim-duration`; a new target mid-flight bends from where the pane is. Mouse drags stay 1:1.
+- `gctd agent guard`, a Claude Code `PreToolUse` hook: inside a pane, Bash `run_in_background` is denied with the `gctd open` to use instead. The `SessionStart` line lists the `job=` sizes. Rerun `gctd agent setup` to get both.
+
+- Machines link over gctnet: iroh QUIC with hole punching and relays, in place of plain TCP. Key exchange is X25519MLKEM768 and nothing else, so a peer that can't do post-quantum fails the handshake. On top of iroh's Ed25519 endpoint id each daemon has an ML-DSA-65 identity: the ticket carries its hash, the daemon signs the session with it, and the token is sent only after that checks out.
+- `gctd ticket` prints what another machine needs: `ticket = "gct1…"` in a `[host.<name>]`, pasted into Connect to Session, or `--remote=<ticket>`. LAN beacons carry tickets.
+- `gctd token`, `token set <t>`, `token rotate` show and change the token on a running daemon. The switch is immediate, machines on the old token are dropped, and it's kept in a 0600 file for the next launch. `--token`/`GCT_TOKEN` still beat the file.
+- Every `gctd --port` is also a relay (`--relay=7422`, `off` for none; `--relay-host=` names it), rate-limited to 4 MiB/s a client. Tickets carry it, with its cert pinned by hash; `[relay.<name>]` adds one by hand.
+- `ssh = "user@host"` in a `[host.<name>]` (or `ssh user@host` in Connect to Session, `--remote="ssh user@host"`) links through `ssh <dest> gctd bridge`: no open port on the far side.
+- `gctd --remote=<[host] name | ticket | ssh dest>` aims any command at another daemon.
+- `⌘V` with an image on the clipboard writes it to a private temp file on the pane's machine and pastes the path, so a screenshot reaches Claude Code in a remote pane. Copied files go the same way; 16 MiB each.
+- ⌘-click a `localhost` URL in a remote pane and it opens through a tunnel to that machine (gctnet, or `ssh -L` for an ssh host). `gctd tunnel <host> <port>` does it from a shell.
+- ⌘-click a relative path and it resolves from the pane's cwd, with `:line:col` dropped. In a remote pane the file is fetched and a read-only, quarantined copy opens.
+- `gctd open worktree=feat-x` (Lua: `worktree="feat-x"`) runs the pane in that branch's git worktree, made beside the repo as `<repo>-feat-x` on first use and reused after. A new branch starts from the caller's HEAD. The agent guide hands it to parallel subagents.
+- `gctd stats`: this machine's CPU per core, memory, swap, GPU and load, live and sized for a HUD (`--once` for one line). GPU via IOKit on macOS, sysfs or nvidia-smi on Linux.
+- `gctd quota`: Claude Code's and Codex's plan windows, used and time to reset. Codex is read from its session files; Claude Code from `gctd agent statusline`, a statusLine tap that runs your own statusline after it.
+- Stock plugins: `gctd plugin install stats` opens a `gctd stats` HUD per machine (`hosts = "a, b"` adds peers), `gctd plugin install quota` a `gctd quota` HUD. They ship inside gctd and `update` follows the installed version.
+- `gctd --web=7443` serves the session to browsers: HTTPS and a WebSocket from the daemon itself, TLS 1.3 with X25519MLKEM768 only, token login, one guess a second. Self-signed (`net/web.der`, fingerprint in the log) unless `--web-cert`/`--web-key`; `[web] port/cert/key` in config.toml for the daemon the app launches. xterm.js, a pane list, a phone key bar, and it installs as an app. No token, no door; a new token logs browsers out.
+
+### Changed
+- Plain TCP links are gone, and with them `host =`, `port =` and `proxy =` in `[host.<name>]`, `--tcp` and `GCT_TCP`. A table with only those is skipped: give it a `ticket` or an `ssh`. `--port` is now UDP. Protocol 13; relaunch every daemon.
+- Connect to Session says why a link failed (unreachable, bad token, wrong daemon) instead of guessing.
+- `gctd open` needs a size everywhere; the 900,560 default outside a pane is gone.
+- No pane is ever under 20x20 cells, HUDs included (was 160x120pt). `open`, `move` and `hud` refuse it; drags, keys and drawing stop at it; Lua, older clients and saved layouts are grown to it. `size=120,30` (cells meant, points read) made a pane that was all titlebar.
+
 ## v0.21.0
 
 ### Added

@@ -48,9 +48,24 @@ let package = Package(
             path: "Sources/DaemonLauncher"
         ),
 
+        // C module over gctnet (net/, Rust): iroh links, PQ key exchange and
+        // identity. `make net` builds lib/libgctnet.a.
+        .systemLibrary(
+            name: "CGCTNet",
+            path: "Sources/CGCTNet"
+        ),
+
         .target(
             name: "Common",
-            path: "Sources/Common"
+            dependencies: ["CGCTNet"],
+            path: "Sources/Common",
+            linkerSettings: [
+                .unsafeFlags(["-L\(root)/lib"]),
+                // What the Rust std and iroh's network watcher need on macOS.
+                .linkedFramework("Security", .when(platforms: [.macOS])),
+                .linkedFramework("SystemConfiguration", .when(platforms: [.macOS])),
+                .linkedFramework("CoreFoundation", .when(platforms: [.macOS])),
+            ]
         ),
 
         // Key notation + the key engine: pure logic, tested without a canvas.

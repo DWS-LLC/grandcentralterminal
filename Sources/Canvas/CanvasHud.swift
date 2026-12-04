@@ -59,7 +59,8 @@ extension CanvasView: HudLayerDelegate {
         guard let pane = hud.pane(id), let place = hud.placement(of: id) else { return }
 
         let v = hud.viewport()
-        let screen = place.resolve(in: Rect(x: v.minX, y: v.minY, w: v.width, h: v.height))
+        let screen = place.resolve(in: Rect(x: v.minX, y: v.minY, w: v.width, h: v.height),
+                                   floor: hud.floor())
         let origin = camera.screenToWorld(CGPoint(x: screen.x, y: screen.y))
         let world = Rect(x: origin.x, y: origin.y,
                          w: camera.screenToWorldDistance(screen.w),

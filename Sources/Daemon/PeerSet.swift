@@ -7,6 +7,7 @@ import Common
 
 final class PeerSet: @unchecked Sendable {
     private let ownerID: String
+    private let net: NetNode?
     private weak var delegate: PeerLinkDelegate?
     private let lock = NSLock()
     private var links = [String: PeerLink]()
@@ -16,14 +17,15 @@ final class PeerSet: @unchecked Sendable {
     // housekeep ticks every 0.5s; a stat every 5s is plenty.
     private static let ticksPerPoll = 10
 
-    init(ownerID: String) {
+    init(ownerID: String, net: NetNode?) {
         self.ownerID = ownerID
+        self.net = net
     }
 
     func start(delegate: PeerLinkDelegate) {
         self.delegate = delegate
         configStamp = Self.stamp()
-        sync(PeerConfig.load())
+        reload()
     }
 
     func link(for name: String) -> PeerLink? {
@@ -45,6 +47,14 @@ final class PeerSet: @unchecked Sendable {
         guard now != configStamp else { return }
 
         configStamp = now
+        reload()
+    }
+
+    private func reload() {
+        // Tables from before gctnet would otherwise just vanish.
+        for name in PeerConfig.loadLegacyHosts() {
+            log("[host.\(name)] has host/port (plain TCP is gone): give it ticket = or ssh =; skipped")
+        }
         sync(PeerConfig.load())
     }
 
@@ -68,7 +78,7 @@ final class PeerSet: @unchecked Sendable {
                 continue
             }
 
-            let fresh = PeerLink(host: h, ownerID: ownerID)
+            let fresh = PeerLink(host: h, ownerID: ownerID, net: net)
             fresh.delegate = delegate
             next[h.name] = fresh
             started.append(fresh)

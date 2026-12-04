@@ -48,8 +48,12 @@ enum PluginManager {
     // MARK: Install
 
     static func install(_ spec: String, name wanted: String?, ref: String?) throws -> Plugin {
+        if StockPlugins.files(spec) != nil {
+            return try installStock(spec, name: wanted ?? spec)
+        }
         guard let source = PluginSource(spec) else {
-            throw PluginError("\(spec): expected owner/repo or a git URL")
+            let stock = StockPlugins.names.joined(separator: ", ")
+            throw PluginError("\(spec): expected owner/repo, a git URL, or a stock plugin (\(stock))")
         }
 
         let name = wanted ?? source.name
@@ -81,6 +85,60 @@ enum PluginManager {
         return plugin
     }
 
+    // MARK: Stock
+
+    // Written from this gctd, pinned at its version: no git, no network.
+    private static func installStock(_ stock: String, name: String) throws -> Plugin {
+        guard PluginStore.valid(name) else {
+            throw PluginError("\(name) can't be a plugin name")
+        }
+        guard !PluginStore.hasEntry(name) else {
+            throw PluginError("\(name) is already in \(PluginStore.dir()) (gctd plugin update \(name))")
+        }
+
+        var lock = try PluginStore.readLock()
+        try placeStock(stock, as: name)
+        lock.plugins[name] = PluginPin(source: StockPlugins.sourcePrefix + stock, ref: nil, commit: GCTVersion)
+        try PluginStore.writeLock(lock)
+
+        guard let plugin = PluginStore.find(name) else {
+            throw PluginError("\(name) installed but has no \(PluginStore.initFile)")
+        }
+        return plugin
+    }
+
+    // Written aside, then renamed in (over the old one, for update), so
+    // autoload never starts half a plugin.
+    private static func placeStock(_ stock: String, as name: String) throws {
+        guard let files = StockPlugins.files(stock) else {
+            throw PluginError("gctd \(GCTVersion) has no stock plugin \(stock)")
+        }
+
+        let fm = FileManager.default
+        let aside = "\(PluginStore.dir())/.\(name).\(getpid()).tmp"
+        let old = aside + ".old"
+        do {
+            try fm.createDirectory(atPath: aside, withIntermediateDirectories: true)
+            for (file, text) in files {
+                try text.write(toFile: aside + "/" + file, atomically: true, encoding: .utf8)
+            }
+            let target = PluginStore.path(of: name)
+            if fm.fileExists(atPath: target) {
+                try fm.moveItem(atPath: target, toPath: old)
+            }
+            try fm.moveItem(atPath: aside, toPath: target)
+            try? fm.removeItem(atPath: old)
+        } catch {
+            try? fm.removeItem(atPath: aside)
+            throw error
+        }
+    }
+
+    private static func stockName(_ pin: PluginPin) -> String? {
+        guard pin.source.hasPrefix(StockPlugins.sourcePrefix) else { return nil }
+        return String(pin.source.dropFirst(StockPlugins.sourcePrefix.count))
+    }
+
     // The lockfile's plugins that aren't on disk, back at their pinned commits:
     // a fresh machine with a committed plugins.lock.
     static func restore() throws -> [String] {
@@ -89,6 +147,11 @@ enum PluginManager {
 
         for (name, pin) in lock.plugins.sorted(by: { $0.key < $1.key }) {
             guard !PluginStore.hasEntry(name) else { continue }
+            if let stock = stockName(pin) {
+                try placeStock(stock, as: name)
+                restored.append(name)
+                continue
+            }
             guard let source = PluginSource(pin.source) else {
                 throw PluginError("plugins.lock: \(name) has a source I can't read (\(pin.source))")
             }
@@ -159,6 +222,10 @@ enum PluginManager {
     private static func advance(_ name: String, _ pin: PluginPin) throws -> String {
         guard PluginStore.hasEntry(name) else {
             throw PluginError("folder is gone; gctd plugin install puts it back")
+        }
+        if let stock = stockName(pin) {
+            try placeStock(stock, as: name)
+            return GCTVersion
         }
 
         let dir = PluginStore.path(of: name)

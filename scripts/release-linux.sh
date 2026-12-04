@@ -4,6 +4,9 @@
 # Toolchain via swiftly (no docker needed); glibc stays dynamic —
 # present everywhere; everything Swift is baked in.
 #
+# gctnet (net/, Rust) is built for musl first, with the Swift toolchain's
+# clang and the Static Linux SDK's sysroot, so both halves share one libc.
+#
 # Env:
 #   VERSION    release version, e.g. 0.3.0 (names the tarball)
 #   SWIFT_VER  toolchain version (default 6.4)
@@ -16,19 +19,25 @@ SWIFT_VER="${SWIFT_VER:-6.4}"
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/Sources"
-cp -r Sources/Common Sources/Daemon Sources/ProcInfo Sources/CLua Sources/PtyExec "$STAGE/Sources/"
+cp -r Sources/Common Sources/Daemon Sources/ProcInfo Sources/CLua Sources/PtyExec Sources/CGCTNet "$STAGE/Sources/"
 sed -i.bak "s/GCTVersion = \"dev\"/GCTVersion = \"$VERSION\"/" "$STAGE/Sources/Daemon/Version.swift"
 rm "$STAGE/Sources/Daemon/Version.swift.bak"
 cat > "$STAGE/Package.swift" <<'EOF'
 // swift-tools-version:5.10
 import PackageDescription
 
+let manifestPath = #filePath
+let root = String(manifestPath[..<manifestPath.firstRange(of: "/Package.swift")!.lowerBound])
+
 let package = Package(
     name: "GCTRemote",
     targets: [
         .target(name: "ProcInfo", path: "Sources/ProcInfo"),
         .target(name: "CLua", path: "Sources/CLua", cSettings: [.define("LUA_USE_POSIX")]),
-        .target(name: "Common", path: "Sources/Common"),
+        // gctnet (net/, Rust), built to lib/libgctnet.a before swift runs.
+        .systemLibrary(name: "CGCTNet", path: "Sources/CGCTNet"),
+        .target(name: "Common", dependencies: ["CGCTNet"], path: "Sources/Common",
+                linkerSettings: [.unsafeFlags(["-L\(root)/lib"])]),
         .executableTarget(
             name: "gctd",
             dependencies: ["Common", "ProcInfo", "CLua"],
@@ -99,6 +108,24 @@ if ! swift sdk list 2>/dev/null | grep -q "swift-6.4.0-RELEASE_static-linux"; th
   echo "== installing Static Linux SDK =="
   swift sdk install "$SDK_URL" --checksum "$SDK_SUM"
 fi
+# gctnet for the same musl: its C (aws-lc, blake3) compiles against the SDK's
+# sysroot with the toolchain's clang; Rust itself needs no linker for an archive.
+RUST_TARGET="${ARCH}-unknown-linux-musl"
+RUST_ENV=$(echo "$RUST_TARGET" | tr '-' '_')
+SYSROOT=$(find "${SWIFTPM_HOME:-$HOME/.swiftpm}/swift-sdks" -type d -path "*musl-*.sdk/${ARCH}" 2>/dev/null | head -1)
+[ -n "$SYSROOT" ] || { echo "no musl sysroot for $ARCH in the Static Linux SDK"; exit 1; }
+if ! command -v cargo >/dev/null 2>&1; then
+  echo "== installing Rust =="
+  curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
+  . "${CARGO_HOME:-$HOME/.cargo}/env"
+fi
+rustup target add "$RUST_TARGET"
+export "CC_${RUST_ENV}=clang" "AR_${RUST_ENV}=llvm-ar"
+export "CFLAGS_${RUST_ENV}=--target=${ARCH}-unknown-linux-musl --sysroot=${SYSROOT}"
+# Build scripts run here, on glibc: link them with the same clang.
+export "CARGO_TARGET_$(echo "$(uname -m)-unknown-linux-gnu" | tr 'a-z-' 'A-Z_')_LINKER=clang"
+GCTNET_OUT="$STAGE/lib/libgctnet.a" scripts/build-net.sh "$RUST_TARGET"
+
 swift build --package-path "$STAGE" -c release \
   --swift-sdk "${ARCH}-swift-linux-musl" 2>&1 | tee build/linux-build.log | grep -E "error:|Build complete!" | head -30
 # The static SDK nests output by triple — locate the binary instead

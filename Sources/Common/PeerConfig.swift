@@ -5,21 +5,23 @@
 import Foundation
 
 public struct PeerHost: Equatable, Sendable {
-    public var name: String   // [host.<name>] label
-    public var host: String   // TCP address (ssh-tunnel endpoint ok)
-    public var port: UInt16
+    public var name: String    // [host.<name>] label
+    public var ticket: String  // "gct1…" from `gctd ticket` there: an iroh link
     public var token: String
-    public var proxy: String  // ssh jump host; "" = direct
+    public var ssh: String     // ssh destination for `gctd bridge`, when there's no ticket
 
-    public init(name: String, host: String, port: UInt16 = GCTDefaultPort,
-                token: String = "", proxy: String = "") {
-        self.name = name; self.host = host; self.port = port
-        self.token = token; self.proxy = proxy
+    public init(name: String, ticket: String = "", token: String = "", ssh: String = "") {
+        self.name = name; self.ticket = ticket; self.token = token; self.ssh = ssh
+    }
+
+    public var address: RemoteAddress? {
+        ticket.isEmpty ? (ssh.isEmpty ? nil : .ssh(ssh)) : .ticket(ticket)
     }
 }
 
 public enum PeerConfig {
     private static let hostPrefix = "host."
+    private static let relayPrefix = "relay."
     private static let nameChars = CharacterSet(
         charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
 
@@ -43,21 +45,52 @@ public enum PeerConfig {
         dir() + "/config.toml"
     }
 
-    /// Every table with a non-empty `host` key, sorted by name.
+    /// Every table with a `ticket` or an `ssh` key, sorted by name. A table
+    /// with only the old `host`/`port` is skipped: plain TCP links are gone.
     public static func hosts(in tables: [String: [String: String]]) -> [PeerHost] {
         var out = [PeerHost]()
         for (section, vals) in tables where section.hasPrefix(hostPrefix) {
             let name = String(section.dropFirst(hostPrefix.count))
                 .trimmingCharacters(in: .whitespaces)
-            guard !name.isEmpty, let h = vals["host"]?.trimmingCharacters(in: .whitespaces),
-                  !h.isEmpty else { continue }
+            let ticket = vals["ticket"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let ssh = vals["ssh"]?.trimmingCharacters(in: .whitespaces) ?? ""
+            guard !name.isEmpty, !ticket.isEmpty || !ssh.isEmpty else { continue }
 
-            let port = vals["port"].flatMap(UInt16.init).flatMap { $0 > 0 ? $0 : nil }
-            out.append(PeerHost(name: name, host: h, port: port ?? GCTDefaultPort,
-                                token: vals["token"] ?? "",
-                                proxy: vals["proxy"]?.trimmingCharacters(in: .whitespaces) ?? ""))
+            out.append(PeerHost(name: name, ticket: ticket, token: vals["token"] ?? "", ssh: ssh))
         }
         return out.sorted { $0.name < $1.name }
+    }
+
+    /// Names of tables still written for plain TCP (`host`, no `ticket` or
+    /// `ssh`): skipped, so whoever reads the config can say so.
+    public static func legacyHosts(in tables: [String: [String: String]]) -> [String] {
+        tables.filter { section, vals in
+            section.hasPrefix(hostPrefix) && vals["host"] != nil && vals["ticket"] == nil && vals["ssh"] == nil
+        }.map { String($0.key.dropFirst(hostPrefix.count)) }.sorted()
+    }
+
+    /// `[relay.<name>]` tables (url, pin, port) as gctnet spec lines: relays
+    /// to use before any ticket names one.
+    public static func relays(in tables: [String: [String: String]]) -> [String] {
+        tables.filter { $0.key.hasPrefix(relayPrefix) }.sorted { $0.key < $1.key }.compactMap { _, vals in
+            guard let url = vals["url"], let pin = vals["pin"] else { return nil }
+            return "\(url) \(pin) \(vals["port"] ?? "0")"
+        }
+    }
+
+    public static func loadRelays() -> [String] {
+        guard let text = try? String(contentsOfFile: path(), encoding: .utf8) else {
+            return []
+        }
+        return relays(in: TOML.parse(text))
+    }
+
+    /// One `[name]` table of config.toml, raw; empty when absent.
+    public static func table(_ name: String) -> [String: String] {
+        guard let text = try? String(contentsOfFile: path(), encoding: .utf8) else {
+            return [:]
+        }
+        return TOML.parse(text)[name] ?? [:]
     }
 
     /// How long an ended keep-open pane lingers before gctd closes it.
@@ -81,6 +114,13 @@ public enum PeerConfig {
         return hosts(in: TOML.parse(text))
     }
 
+    public static func loadLegacyHosts() -> [String] {
+        guard let text = try? String(contentsOfFile: path(), encoding: .utf8) else {
+            return []
+        }
+        return legacyHosts(in: TOML.parse(text))
+    }
+
     /// A label safe for `[host.<name>]`: anything outside letters, digits and `._-` becomes `-`.
     public static func sanitizedName(_ raw: String) -> String {
         let cleaned = raw.trimmingCharacters(in: .whitespaces).unicodeScalars.map {
@@ -96,10 +136,9 @@ public enum PeerConfig {
         guard !h.name.isEmpty, h.name == sanitizedName(h.name) else { throw WriteError.badName }
 
         var block = "\n[\(hostPrefix)\(h.name)]\n"
-        block += "host = \(quoted(h.host))\n"
-        block += "port = \(h.port)\n"
+        if !h.ticket.isEmpty { block += "ticket = \(quoted(h.ticket))\n" }
+        if !h.ssh.isEmpty { block += "ssh = \(quoted(h.ssh))\n" }
         if !h.token.isEmpty { block += "token = \(quoted(h.token))\n" }
-        if !h.proxy.isEmpty { block += "proxy = \(quoted(h.proxy))\n" }
         if !color.isEmpty { block += "color = \(quoted(color))\n" }
 
         guard FileManager.default.fileExists(atPath: file) else {
@@ -128,43 +167,5 @@ public enum PeerConfig {
         }
 
         return out + "\""
-    }
-}
-
-/// What a person types for a daemon: "host", "host:7421", "[::1]:7421" or a bare IPv6.
-public enum HostAddress {
-    public static func parse(_ input: String) -> (host: String, port: UInt16)? {
-        let s = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !s.isEmpty, !s.contains(where: \.isWhitespace) else { return nil }
-
-        if s.hasPrefix("[") {
-            return bracketed(s)
-        }
-
-        // Two colons or more can only be an IPv6 address with no port.
-        let colons = s.filter { $0 == ":" }.count
-        guard colons == 1, let colon = s.firstIndex(of: ":") else {
-            return (s, GCTDefaultPort)
-        }
-
-        let host = String(s[..<colon])
-        guard !host.isEmpty, let port = UInt16(s[s.index(after: colon)...]), port > 0 else { return nil }
-
-        return (host, port)
-    }
-
-    private static func bracketed(_ s: String) -> (host: String, port: UInt16)? {
-        guard let close = s.firstIndex(of: "]") else { return nil }
-
-        let host = String(s[s.index(after: s.startIndex)..<close])
-        let rest = s[s.index(after: close)...]
-        guard !host.isEmpty else { return nil }
-
-        if rest.isEmpty {
-            return (host, GCTDefaultPort)
-        }
-        guard rest.hasPrefix(":"), let port = UInt16(rest.dropFirst()), port > 0 else { return nil }
-
-        return (host, port)
     }
 }

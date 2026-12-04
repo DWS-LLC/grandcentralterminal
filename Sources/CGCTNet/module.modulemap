@@ -1,0 +1,5 @@
+module CGCTNet {
+    header "gctnet.h"
+    link "gctnet"
+    export *
+}

@@ -6,7 +6,7 @@
 
 import Foundation
 
-public let ProtoVersion: UInt16 = 12
+public let ProtoVersion: UInt16 = 13
 // First protocol revision whose daemon understands MsgTag.arrangePanes.
 public let ArrangeProtoVersion: UInt16 = 2
 // First protocol revision whose daemon understands MsgTag.layoutPolicy.
@@ -33,6 +33,17 @@ public let PaletteProtoVersion: UInt16 = 11
 // First protocol revision whose daemon keeps HUD panes (MsgTag.setHud,
 // CreatePane.hud): floating panes locked to the screen, not the camera.
 public let HudProtoVersion: UInt16 = 12
+// First protocol revision whose daemon links machines over gctnet (iroh) and
+// answers MsgTag.netQuery: its ticket, relays and token.
+public let NetProtoVersion: UInt16 = 13
+// First protocol revision whose daemon moves files to and from the machine a
+// pane runs on (MsgTag.paneFile).
+public let FileProtoVersion: UInt16 = 13
+// First protocol revision whose daemon opens a pane in a branch's git
+// worktree (CreatePane.worktree).
+public let WorktreeProtoVersion: UInt16 = 13
+// Most a file request carries: one frame, base64 in JSON, under Conn's 32 MiB.
+public let PaneFileMaxBytes = 16 << 20
 
 // PaneExit.code of a pane whose status nobody collected.
 public let ExitUnknown: Int32 = -1
@@ -76,6 +87,8 @@ public enum MsgTag: UInt8 {
     case subscribeEvents = 29 // no payload (this client wants MsgTag.event frames)
     case reportEvent = 30 // JSON PaneEvent (canvas -> daemon: something only it saw)
     case setHud      = 31 // JSON SetHud (lock a pane to the screen, or release it)
+    case netQuery    = 32 // JSON NetQuery (local socket only: ticket, relays, token)
+    case paneFile    = 33 // JSON PaneFile (a file to or from the pane's machine)
 
     // daemon -> client
     case welcome     = 64 // JSON Welcome
@@ -97,6 +110,8 @@ public enum MsgTag: UInt8 {
     case tieExit       = 80 // JSON TieRef
     case peerState     = 81 // JSON PeerInfo (a peer link came up or went down)
     case event         = 82 // JSON PaneEvent (to subscribers only)
+    case netInfo       = 83 // JSON NetInfo (reply to netQuery)
+    case fileReply     = 84 // JSON FileReply (reply to paneFile)
 }
 
 // What the canvas saw that the daemon can't: a bell, a title, a notification
@@ -175,10 +190,71 @@ public struct Rect: Codable, Sendable, Equatable {
     }
 }
 
+// What `gctd ticket` / `gctd token` ask the daemon, over its unix socket only.
+public enum NetAction: String, Codable, Sendable {
+    case show    // ticket, relays, token as they are
+    case set     // NetQuery.token becomes the token
+    case rotate  // a fresh random token
+}
+
+public struct NetQuery: Codable, Sendable {
+    public var action: NetAction
+    public var token: String?
+    public init(action: NetAction, token: String? = nil) {
+        self.action = action; self.token = token
+    }
+}
+
+// Where the token in use came from: a launch flag outranks the saved file.
+public enum TokenSource: String, Codable, Sendable {
+    case flag   // --token / GCT_TOKEN: wins again at the next launch
+    case file   // <state dir>/token, written by `gctd token set|rotate`
+    case none   // open: anyone with the ticket gets in
+}
+
+public struct NetInfo: Codable, Sendable {
+    public var ticket: String?   // nil = this daemon isn't on the network (no --port)
+    public var relays: [String]  // spec lines for the relays it advertises
+    public var token: String
+    public var source: TokenSource
+    public init(ticket: String?, relays: [String], token: String, source: TokenSource) {
+        self.ticket = ticket; self.relays = relays; self.token = token; self.source = source
+    }
+}
+
+public enum FileOp: String, Codable, Sendable {
+    case put  // data lands in a private temp dir on the pane's machine
+    case get  // the file at `path` there comes back
+}
+
+// A file across the gap between a client and the machine a pane runs on: a
+// pasted image going there, a ⌘-clicked path coming back. The daemon holding
+// the pty serves it; a proxy pane's daemon passes it along.
+public struct PaneFile: Codable, Sendable {
+    public var id: PaneID
+    public var reqID: String
+    public var op: FileOp
+    public var path: String  // put: a file name. get: a path as the pane printed it (relative = from its cwd)
+    public var data: Data?   // put: the bytes
+    public init(id: PaneID, reqID: String, op: FileOp, path: String, data: Data? = nil) {
+        self.id = id; self.reqID = reqID; self.op = op; self.path = path; self.data = data
+    }
+}
+
+public struct FileReply: Codable, Sendable {
+    public var reqID: String
+    public var path: String?   // where the file is on the pane's machine
+    public var data: Data?     // get: the bytes
+    public var error: String?  // why not; then nothing else is set
+    public init(reqID: String, path: String? = nil, data: Data? = nil, error: String? = nil) {
+        self.reqID = reqID; self.path = path; self.data = data; self.error = error
+    }
+}
+
 public struct Hello: Codable, Sendable {
     public var version: UInt16
-    // Auth token for TCP remotes; nil = unix socket (trusted) or no auth.
-    // Decodes missing (old peers) as nil; old decoders ignore the key.
+    // Unused since proto 13: gctnet checks the token before a stream exists.
+    // Kept so old peers' hellos still decode.
     public var token: String?
     // Set by a peer daemon (its stable id): the link hosts guest panes for
     // that owner instead of viewing the session. Nil = a UI/CLI client.
@@ -227,12 +303,15 @@ public struct CreatePane: Codable, Sendable {
     // Born locked to the screen (a HUD): no world placement, `rect` is
     // only the world rect it returns to when released. Decodes missing as nil.
     public var hud: HudPlacement?
+    // Run in this branch's git worktree of the repo `cwd` is in, made beside
+    // it on first use (Worktrees.swift). Decodes missing as nil.
+    public var worktree: String?
     public init(rect: Rect, cwd: String? = nil, name: String? = nil,
                 command: String? = nil, allowOverlap: Bool = false, gap: Double = 0,
                 joinGroup: GroupID? = nil, joinDirection: String? = nil,
                 keepOpen: Bool = false,
                 parent: PaneID? = nil, reqID: String? = nil,
-                host: String? = nil, hud: HudPlacement? = nil) {
+                host: String? = nil, hud: HudPlacement? = nil, worktree: String? = nil) {
         self.rect = rect; self.cwd = cwd; self.name = name
         self.command = command; self.allowOverlap = allowOverlap; self.gap = gap
         self.joinGroup = joinGroup; self.joinDirection = joinDirection
@@ -240,10 +319,11 @@ public struct CreatePane: Codable, Sendable {
         self.parent = parent; self.reqID = reqID
         self.host = host
         self.hud = hud
+        self.worktree = worktree
     }
     enum CodingKeys: String, CodingKey {
         case rect, cwd, name, command, allowOverlap, gap, joinGroup, joinDirection
-        case keepOpen, parent, reqID, host, hud
+        case keepOpen, parent, reqID, host, hud, worktree
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -260,6 +340,7 @@ public struct CreatePane: Codable, Sendable {
         reqID = try c.decodeIfPresent(String.self, forKey: .reqID)
         host = try c.decodeIfPresent(String.self, forKey: .host)
         hud = try c.decodeIfPresent(HudPlacement.self, forKey: .hud)
+        worktree = try c.decodeIfPresent(String.self, forKey: .worktree)
     }
 }
 
@@ -445,13 +526,17 @@ public struct Welcome: Codable, Sendable {
     public var guests: [PaneMeta]
     // Configured peer hosts and whether their link is up.
     public var peers: [PeerInfo]
+    // The canvas's cell size (LayoutPolicy); nil before one reports.
+    public var cells: CellMetrics?
     public init(version: UInt16 = ProtoVersion, panes: [PaneMeta],
                 groups: [GroupMeta] = [], ties: [TieMeta] = [],
-                guests: [PaneMeta] = [], peers: [PeerInfo] = []) {
+                guests: [PaneMeta] = [], peers: [PeerInfo] = [],
+                cells: CellMetrics? = nil) {
         self.version = version; self.panes = panes; self.groups = groups
         self.ties = ties; self.guests = guests; self.peers = peers
+        self.cells = cells
     }
-    enum CodingKeys: String, CodingKey { case version, panes, groups, ties, guests, peers }
+    enum CodingKeys: String, CodingKey { case version, panes, groups, ties, guests, peers, cells }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         version = try c.decodeIfPresent(UInt16.self, forKey: .version) ?? ProtoVersion
@@ -460,6 +545,7 @@ public struct Welcome: Codable, Sendable {
         ties = try c.decodeIfPresent([TieMeta].self, forKey: .ties) ?? []
         guests = try c.decodeIfPresent([PaneMeta].self, forKey: .guests) ?? []
         peers = try c.decodeIfPresent([PeerInfo].self, forKey: .peers) ?? []
+        cells = try c.decodeIfPresent(CellMetrics.self, forKey: .cells)
     }
 }
 
@@ -744,7 +830,10 @@ public struct LayoutPolicy: Codable, Sendable {
     // Group title headroom (GroupGeometry.titleClearance); nil from
     // canvases that predate it.
     public var titleClearance: Double?
-    public init(gap: Double, titleClearance: Double? = nil) {
-        self.gap = gap; self.titleClearance = titleClearance
+    // Measured terminal cells; nil until a surface exists, or from older
+    // canvases. The daemon floors panes by it and hands it to the CLI.
+    public var cells: CellMetrics?
+    public init(gap: Double, titleClearance: Double? = nil, cells: CellMetrics? = nil) {
+        self.gap = gap; self.titleClearance = titleClearance; self.cells = cells
     }
 }

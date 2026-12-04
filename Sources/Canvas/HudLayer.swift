@@ -38,6 +38,8 @@ final class HudLayer: NSView {
     weak var delegate: HudLayerDelegate?
     // Where HUDs may sit: the window minus bars, in view points.
     var viewport: () -> CGRect = { .zero }
+    // Smallest HUD: the same cell floor as every pane.
+    var floor: () -> Extent = { CellMetrics.fallback.floor }
     private(set) var focusedID: PaneID?
 
     // HUDs always render 1:1: the camera is not theirs.
@@ -49,6 +51,14 @@ final class HudLayer: NSView {
     // Back to front.
     private var order = [PaneID]()
     private var drag = Drag.none
+    // Daemon moves and resizes ease there, like world panes.
+    private lazy var glide: PaneGlide = {
+        let g = PaneGlide()
+        g.tween = { [weak self] rects in
+            for r in rects { self?.panes[r.id]?.showFrame(NSRectOverlap.to(r.rect)) }
+        }
+        return g
+    }()
     private var hoverID: PaneID?
     private var scrollOwner = ScrollOwner.none
 
@@ -102,12 +112,24 @@ final class HudLayer: NSView {
         pane.syncTitleZoom(camera: Self.scale)
     }
 
-    // The daemon moved or resized a HUD (another client, a script).
+    // The daemon moved or resized a HUD (another client, a script): it
+    // glides there. Our own drag's echo is already there, so nothing moves.
     func move(_ id: PaneID, to place: HudPlacement) {
         guard let pane = panes[id] else { return }
 
         places[id] = place
-        applyFrame(pane, frame(of: place))
+        glideTo(pane, frame(of: place))
+    }
+
+    private func glideTo(_ pane: PaneView, _ rect: CGRect) {
+        let to = NSRectOverlap.from(rect)
+        let headed = glide.target(of: pane.id) ?? NSRectOverlap.from(pane.frame)
+        guard headed != to else { return }
+
+        let step = GlideStep(id: pane.id, from: NSRectOverlap.from(pane.frame), to: to)
+        glide.run([step], duration: GCTConfig.current.cameraAnimDuration) { [weak self] rects in
+            for r in rects { self?.panes[r.id]?.setHudFrame(NSRectOverlap.to(r.rect)) }
+        }
     }
 
     // Off the layer, not closed: a released HUD goes back to the world,
@@ -129,13 +151,19 @@ final class HudLayer: NSView {
         for (id, pane) in panes {
             guard let place = places[id] else { continue }
 
+            // Mid-glide: steer it to the new spot instead of popping.
+            guard glide.target(of: id) == nil else {
+                glideTo(pane, frame(of: place))
+                continue
+            }
             applyFrame(pane, frame(of: place))
         }
     }
 
     private func frame(of place: HudPlacement) -> CGRect {
         let v = viewport()
-        let r = place.resolve(in: Rect(x: v.minX, y: v.minY, w: v.width, h: v.height))
+        let r = place.resolve(in: Rect(x: v.minX, y: v.minY, w: v.width, h: v.height),
+                              floor: floor())
         return CGRect(x: r.x, y: r.y, width: r.w, height: r.h)
     }
 
@@ -216,6 +244,8 @@ final class HudLayer: NSView {
     func mouseDown(_ event: NSEvent, at p: CGPoint) -> HudClaim {
         guard let pane = pane(at: p, grab: Self.edgeGrab) else { return .ignored }
 
+        // Drags start from where it really is, not mid-glide.
+        glide.finish()
         delegate?.hudFocus(pane.id)
         if let control = pane.control(at: p, camera: Self.scale) {
             pane.setControlPressed(control)
@@ -418,13 +448,15 @@ final class HudLayer: NSView {
         }
         if zone.resizesN { r.size.height += d.y }
 
-        if r.width < HudPlacement.minW {
-            if zone.resizesW { r.origin.x = rect0.maxX - HudPlacement.minW }
-            r.size.width = HudPlacement.minW
+        let f = floor()
+        let minW = CGFloat(f.w), minH = CGFloat(f.h)
+        if r.width < minW {
+            if zone.resizesW { r.origin.x = rect0.maxX - minW }
+            r.size.width = minW
         }
-        if r.height < HudPlacement.minH {
-            if zone.resizesS { r.origin.y = rect0.maxY - HudPlacement.minH }
-            r.size.height = HudPlacement.minH
+        if r.height < minH {
+            if zone.resizesS { r.origin.y = rect0.maxY - minH }
+            r.size.height = minH
         }
         return r.intersection(viewport())
     }

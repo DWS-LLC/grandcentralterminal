@@ -5,12 +5,14 @@
 //   gctd agent remove  same flags; takes the skill and hooks back out
 //   gctd agent show    print the guide the installed skill points at
 //   gctd agent context print where the caller is (what the SessionStart hook emits)
+//   gctd agent guard   PreToolUse hook: denies Bash run_in_background in a pane
 //
 // Two things get installed per agent:
 //
 //   skill  a stub SKILL.md that says "run `gctd agent show`" (see AgentGuide)
 //   hook   SessionStart context, plus desktop pings on Notification/Stop
-//          where the agent has those events (hook merging: AgentHooks)
+//          and a PreToolUse guard where the agent has those events (hook
+//          merging: AgentHooks)
 //
 //   agent     skill dir                     hook file
 //   claude    ~/.claude/skills/gct          ~/.claude/settings.json
@@ -88,15 +90,20 @@ struct AgentOptions {
     var format = OutputFormat.text
 }
 
-private let agentUsage = "agent setup|status|remove|show|context [--agent NAME]... [--project] [--dry-run] [--force] [--json]"
+private let agentUsage = "agent setup|status|remove|show|context|guard|statusline [--agent NAME]... [--project] [--dry-run] [--force] [--json]"
 private let skillName = "gct"
 private let skillFile = "SKILL.md"
 private let startEvent = "SessionStart"
 private let noticeEvents = ["Notification", "Stop"]
+private let guardEvent = "PreToolUse"
+private let guardMatcher = "Bash"
 // SessionStart can't block: expiry discards the output and the session
 // proceeds, so the timeout only bounds a wedged daemon.
 private let contextTimeout = 15
 private let noticeTimeout = 10
+// Runs before every Bash call: reads stdin and decides, no daemon call
+// unless it is about to deny.
+private let guardTimeout = 5
 private let codexApproval = "Codex runs the hook once you approve it with /hooks"
 
 // MARK: - Where things live
@@ -169,7 +176,7 @@ private func target(_ a: Agent, _ scope: AgentScope) -> AgentTarget {
         let cfg = scope == .user ? userConfigDir(a) : base + "/.claude"
         return AgentTarget(agent: a, skillDir: "\(cfg)/skills/\(skillName)",
                            hookFile: cfg + "/settings.json",
-                           hookEvents: [startEvent] + noticeEvents, matcher: "")
+                           hookEvents: [startEvent, guardEvent] + noticeEvents, matcher: "")
     case .codex:
         let cfg = scope == .user ? userConfigDir(a) : base + "/.codex"
         return AgentTarget(agent: a, skillDir: shared, hookFile: cfg + "/hooks.json",
@@ -231,6 +238,10 @@ private func hookSpecs(_ t: AgentTarget) -> [HookSpec] {
         if event == startEvent {
             return HookSpec(event: event, command: "\(bin) agent context || exit 0",
                             timeout: contextTimeout, matcher: t.matcher)
+        }
+        if event == guardEvent {
+            return HookSpec(event: event, command: "\(bin) agent guard || exit 0",
+                            timeout: guardTimeout, matcher: guardMatcher)
         }
 
         return HookSpec(event: event, command: "\(bin) notify self --hook || exit 0",
@@ -521,7 +532,56 @@ private func agentContext() -> Never {
         who += " on host \(p.host)"
     }
 
-    print("\(who). Run background tasks in panes, not run_in_background: `gctd open name=<task> size=w,h cmd=...`. Guide: `gctd agent show`")
+    print("\(who). Run background tasks in panes, not run_in_background: `gctd open name=<task> job=<job> cmd=...`. \(jobLine). Guide: `gctd agent show`")
+    exit(0)
+}
+
+// "Size by job, in cells: agent 100x50 (a subagent's log), ...".
+private let jobUse: [Job: String] = [
+    .agent: "a subagent the user follows",
+    .log: "tail -f",
+    .server: "a dev server",
+    .progress: "a wide progress bar",
+    .column: "a tall monitor column",
+]
+
+private var jobLine: String {
+    let each = Job.allCases.map { j in
+        "\(j.rawValue) \(j.cells.cols)x\(j.cells.rows) (\(jobUse[j] ?? ""))"
+    }
+    return "Size by job, in cells: " + each.joined(separator: ", ")
+        + "; cells=cols,rows otherwise. Nothing under \(CellMetrics.minCols)x\(CellMetrics.minRows)"
+}
+
+// MARK: - guard
+
+// PreToolUse on Bash. A background Bash job is invisible to the user;
+// inside a pane it belongs in one. Denies with the command to use instead.
+// Fails open: no pane, bad JSON, or the daemon down lets the call through.
+//
+//   stdin  {"tool_name":"Bash","tool_input":{"command":"npm run dev","run_in_background":true}}
+//   stdout {"hookSpecificOutput":{"permissionDecision":"deny",...}}
+private func agentGuard() -> Never {
+    let input = FileHandle.standardInput.readDataToEndOfFile()
+    guard envVar("GCT_PANE_ID") != nil,
+          let root = (try? JSONSerialization.jsonObject(with: input)) as? JSONObject,
+          let tool = root["tool_input"] as? JSONObject,
+          tool["run_in_background"] as? Bool == true else { exit(0) }
+
+    // Only steer toward panes that can actually open.
+    guard let c = GCTClient(), c.welcome() != nil else { exit(0) }
+
+    let reason = "GCT: run_in_background is invisible to the user. Run it in a pane they can watch: "
+        + "`ID=$(gctd open name=<task> job=<job> cmd=\"...\")`, then `gctd dump $ID --strip-ansi limit=2000` "
+        + "or `gctd wait $ID for=10m`. \(jobLine). Guide: `gctd agent show`"
+    let out: JSONObject = ["hookSpecificOutput": [
+        "hookEventName": guardEvent,
+        "permissionDecision": "deny",
+        "permissionDecisionReason": reason,
+    ]]
+    guard let data = try? JSONSerialization.data(withJSONObject: out) else { exit(0) }
+
+    FileHandle.standardOutput.write(data)
     exit(0)
 }
 
@@ -575,6 +635,10 @@ func runAgent(_ rest: [String]) -> Never {
         exit(CLIExit.ok.rawValue)
     case "context":
         agentContext()
+    case "guard":
+        agentGuard()
+    case "statusline":
+        agentStatusline(args)
     case "setup", "status":
         let o = parseOptions(args)
         let ts = selected(o, from: .found)

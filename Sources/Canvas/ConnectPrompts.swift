@@ -1,7 +1,7 @@
 // The small sheets after "Connect to Session" picks an address:
 //
 //   address ─► token ─► (connecting…) ─► failed? ─► token again
-//                                     └► connected ─► offer to save ─► name / proxy / color
+//   (ssh: no token)                   └► connected ─► offer to save ─► name / color
 //
 // Each only asks and hands the answer back; ConnectSession decides what it means.
 
@@ -29,7 +29,6 @@ struct SaveReply {
 
 struct HostDetails {
     let name: String
-    let proxy: String
     let color: String
 }
 
@@ -39,7 +38,7 @@ enum ConnectPrompts {
                       done: @escaping (String) -> Void) {
         let alert = NSAlert()
         alert.messageText = "Token for \(address)"
-        alert.informativeText = "The daemon's --token (or GCT_TOKEN). Leave it empty if it has none."
+        alert.informativeText = "What `gctd token` prints on that machine. Leave it empty if it has none."
         alert.addButton(withTitle: "Connect")
         alert.addButton(withTitle: "Cancel")
 
@@ -55,11 +54,11 @@ enum ConnectPrompts {
         }
     }
 
-    static func failed(address: String, on window: NSWindow, retry: @escaping () -> Void) {
+    static func failed(address: String, reason: String, on window: NSWindow, retry: @escaping () -> Void) {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Couldn't connect to \(address)"
-        alert.informativeText = "Nothing answered, or the token was wrong."
+        alert.informativeText = reason
         alert.addButton(withTitle: "Try Again")
         alert.addButton(withTitle: "Cancel")
 
@@ -96,20 +95,18 @@ enum ConnectPrompts {
 
     // What to call it, and the optional rest. Asks again, with the reason, until it is valid.
     static func details(name: String, taken: Set<String>, on window: NSWindow,
-                        proxy: String = "", color: String = "", problem: String? = nil,
+                        color: String = "", problem: String? = nil,
                         done: @escaping (HostDetails) -> Void) {
         let alert = NSAlert()
         alert.messageText = "Save to config"
-        alert.informativeText = problem ?? "Proxy is an ssh jump host (user@bastion). Color is #rrggbb or palette:N; empty picks one."
+        alert.informativeText = problem ?? "Color is #rrggbb or palette:N; empty picks one."
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Cancel")
 
         let nameField = field(name)
-        let proxyField = field(proxy, placeholder: "none")
         let colorField = field(color, placeholder: "auto")
         let grid = NSGridView(views: [
             [NSTextField(labelWithString: "Name"), nameField],
-            [NSTextField(labelWithString: "Proxy"), proxyField],
             [NSTextField(labelWithString: "Color"), colorField],
         ])
         grid.rowSpacing = rowGap
@@ -122,7 +119,6 @@ enum ConnectPrompts {
             guard response == .alertFirstButtonReturn else { return }
 
             let picked = HostDetails(name: PeerConfig.sanitizedName(nameField.stringValue),
-                                     proxy: proxyField.stringValue.trimmingCharacters(in: .whitespaces),
                                      color: colorField.stringValue.trimmingCharacters(in: .whitespaces))
             guard let complaint = Self.complaint(about: picked, taken: taken) else {
                 done(picked)
@@ -132,7 +128,7 @@ enum ConnectPrompts {
             // The sheet must be gone before the next one comes up.
             DispatchQueue.main.async {
                 Self.details(name: nameField.stringValue, taken: taken, on: window,
-                        proxy: picked.proxy, color: picked.color, problem: complaint, done: done)
+                        color: picked.color, problem: complaint, done: done)
             }
         }
     }

@@ -21,19 +21,25 @@ let commandHelp: [CommandHelp] = [
                 summary: "all commands, or the details of one"),
 
     CommandHelp(name: "open",
-                synopsis: "open [cwd=..] [name=..] [cmd=..] [group=..] [parent=<pane>] [side=right|left|above|below] [size=w,h|w%,h%] [rect=x,y,w,h] [hud=<corner>] [host=<peer>] [--keep-open] [--wait [for=<span>]]",
+                synopsis: "open [cwd=..] [name=..] [cmd=..] [group=..] [parent=<pane>] [side=right|left|above|below] [job=..|cells=cols,rows|size=w,h|w%,h%|rect=x,y,w,h] [hud=<corner>] [host=<peer>] [worktree=<branch>] [--keep-open] [--wait [for=<span>]]",
                 summary: "open a pane beside focused/origin, print its id",
                 notes: """
                 side= the caller's edge it lands on (default right).
-                size= world points, or a share of the caller: size=33%,100% beside
-                a 900x560 caller is 297x560. Required from a pane (or parent=);
-                the caller's own size is never the default. Or pin it with rect=.
+                One size, required: job= sizes by what it's for, in cells:
+                agent 100x50, log 160x40, server 100x30, progress 100x20, column 40x80.
+                cells=cols,rows for anything else. size= is world points, or a share
+                of the caller: size=33%,100% beside a 900x560 caller is 297x560.
+                rect= pins spot and size. Under 20x20 cells is refused, HUDs too.
                 The pane never takes focus (unless nothing is focused); `gctd focus` does.
                 parent= wires it to that pane, whoever calls.
                 host= runs it on a [host.<peer>] machine.
+                worktree=feat-x runs it in branch feat-x's git worktree of the repo cwd is
+                in, made beside the repo (/code/gct-feat-x) the first time, reused after.
+                A new branch starts from cwd's HEAD. One agent per worktree, no stepping
+                on each other. On host=, give a cwd= in a repo there.
                 hud=top-left (or bottom-left, top-right, bottom-right) docks it to the
                 screen instead of the layout: it stays put while the camera moves and
-                across sessions. Needs size=w,h in screen points; dx= dy= set the gap
+                across sessions. job=, cells= or size=w,h in screen points; dx= dy= set the gap
                 from that corner (default 16). No side=, rect= or group.
                 --wait blocks until the pane's program ends and exits with its status
                 (id is printed first), like `rex run --wait`. for=10m gives up after
@@ -69,6 +75,60 @@ let commandHelp: [CommandHelp] = [
                 notes: "name, state, host, cwd, foreground process, repo, group, parent, placement."),
     CommandHelp(name: "hosts", synopsis: "hosts [--json]",
                 summary: "peer machines this daemon dials, and whether each link is up"),
+    CommandHelp(name: "ticket", synopsis: "ticket [--relays]",
+                summary: "what another machine needs to link to this daemon (needs --port)",
+                notes: """
+                "gct1…": who this daemon is (its endpoint id and post-quantum identity)
+                and where (addresses, relays). Not a secret: the token is. Paste it
+                as `ticket =` in a [host.<name>], into Connect to Session, or --remote.
+                It changes as addresses do; an old one keeps working while any of its
+                addresses or relays still does.
+                --relays prints this daemon's relays as `<url> <pin> <port>` lines, for
+                a [relay.<name>] table elsewhere. Local only: never over --remote.
+                """),
+    CommandHelp(name: "token", synopsis: "token [set <token> | rotate]",
+                summary: "show or change the token machines need to link here, live",
+                notes: """
+                rotate makes a random 256-bit one and prints it. Either way the daemon
+                switches at once, drops every machine linked with the old token, and
+                keeps the new one in a 0600 file next to state.json for its next launch.
+                `token set ""` opens it: the ticket alone gets in. The web door stays
+                shut without one, and a new token logs out every browser too.
+                A --token/GCT_TOKEN at launch beats the file, every launch.
+                Local only: never over --remote.
+                """),
+    CommandHelp(name: "tunnel", synopsis: "tunnel <host> <port>",
+                summary: "localhost here to localhost:<port> on another machine; prints the local end",
+                notes: """
+                <host> is a [host.<name>], a ticket (with --token) or an ssh destination.
+                Prints localhost:<port> and holds the tunnel open until ^C: a dev
+                server on that machine opens in a browser on this one. It rides the
+                same link as everything else: gctnet for a ticket, `ssh -L` for ssh.
+                The canvas does this by itself when you ⌘-click a localhost URL in
+                a remote pane.
+                """),
+    CommandHelp(name: "stats", synopsis: "stats [--once]",
+                summary: "this machine's CPU (per core), memory, swap, GPU and load, live",
+                notes: """
+                Redraws every 2s, sized to the pane: made for a HUD (the stock `stats`
+                plugin opens one per host). GPU: Apple Silicon and AMD via IOKit on macOS;
+                AMD/Intel sysfs or nvidia-smi on Linux. --once prints one line and exits.
+                """),
+    CommandHelp(name: "quota", synopsis: "quota [--once]",
+                summary: "how much of Claude Code's and Codex's plan windows is used, live",
+                notes: """
+                Codex: read from its newest session file (ChatGPT sign-in). Claude Code
+                says it only to its statusline, so set "statusLine" to
+                `gctd agent statusline [your own statusline command]` in
+                ~/.claude/settings.json: it keeps a copy and prints what yours prints.
+                Snapshots as of each agent's last reply. --once prints plain lines.
+                """),
+    CommandHelp(name: "bridge", synopsis: "bridge",
+                summary: "pipe stdin/stdout to this daemon's socket (what an `ssh =` host runs)",
+                notes: """
+                `ssh me@box gctd bridge` is a link with no open port on box: ssh decides
+                who gets in. [host.<name>] ssh = "me@box" runs exactly that.
+                """),
     CommandHelp(name: "wait", synopsis: "wait <pane> [for=<span>]",
                 summary: "block until a pane's program ends; exit with its status",
                 notes: """
@@ -134,7 +194,7 @@ let commandHelp: [CommandHelp] = [
                 Plugins start with the daemon, one process each. A plugin runs with your
                 permissions: read it before you install it. See docs/scripting.md.
                 """),
-    CommandHelp(name: "agent", synopsis: "agent setup|status|remove|show|context [--agent NAME]... [--project] [--dry-run] [--force] [--json]",
+    CommandHelp(name: "agent", synopsis: "agent setup|status|remove|show|context|guard|statusline [--agent NAME]... [--project] [--dry-run] [--force] [--json]",
                 summary: "teach coding agents about GCT: a skill and session hooks",
                 notes: """
                 setup    install both for each agent found (claude, codex, opencode, pi); safe to rerun
@@ -142,6 +202,8 @@ let commandHelp: [CommandHelp] = [
                 remove   take both back out, for every known agent
                 show     print the guide the installed skill points at (upgrading gctd updates it)
                 context  where the caller is, one line (what the SessionStart hook prints)
+                guard    PreToolUse hook (claude): denies Bash run_in_background inside a pane
+                statusline  Claude Code statusLine tap for `gctd quota`; runs your own after it
                 --agent NAME  only that agent, found or not; repeat for several
                 --project     the current repository instead of your account
                 --dry-run     report what would change
@@ -155,6 +217,15 @@ private let helpFooter = """
       <pane>    \(paneRef)
       Env:      GCT_PANE_ID (this pane), GCT_SOCK (this daemon), GCT_BIN_DIR (the gctd
                 matching this daemon, first on PATH inside panes)
+      Remote:   --remote=<[host] name | ticket | ssh dest> (GCT_REMOTE) runs the command
+                on that daemon; --token=.. (GCT_TOKEN) is its token
+      Serve:    gctd --port=N puts the daemon on the network (iroh QUIC on UDP N,
+                post-quantum key exchange only) with a relay on --relay=M (7422,
+                TCP+UDP; "off" for none), advertised as --relay-host=name,..
+      Web:      gctd --web=N serves the session to browsers on TCP N (HTTPS, PQ key
+                exchange only, token login; installs as an app on phones).
+                Self-signed unless --web-cert=a.pem --web-key=b.pem. [web] port = N in
+                config.toml does the same for the daemon the app starts
       Exit:     0 ok, 1 failed, 2 bad command line, 3 target missing or ambiguous,
                 4 daemon unreachable, 124 wait for= timed out; wait/open --wait
                 return the program's status

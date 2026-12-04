@@ -26,7 +26,10 @@ mkdir -p lib Sources/CGhostty
 cp "$LIBGHOSTTY_A" lib/libghostty.a
 cp vendor/ghostty/include/ghostty.h Sources/CGhostty/ghostty.h
 
-# 3. Swift
+# 3. gctnet (Rust) -> lib/libgctnet.a
+scripts/build-net.sh
+
+# 4. Swift
 echo "== swift build =="
 swift build -c release
 BIN=".build/release"

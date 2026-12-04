@@ -40,6 +40,8 @@ extension CanvasView {
         }
 
         switchingSession = true
+        // Tweens look panes up in `cur`: land them before it changes.
+        glide.finish()
 
         fadeWorld(to: 0, seconds: Self.fadeOutSecs) { [weak self] in
             self?.swapSession(to: name)

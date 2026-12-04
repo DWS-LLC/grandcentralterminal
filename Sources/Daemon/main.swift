@@ -5,8 +5,8 @@
 // this is the agent/harness surface: open a pane next to the working one,
 // send it keys, read its scrollback, group it, close it. GCT_SOCK selects
 // the daemon (panes inherit it, so in-pane `gctd` calls just work);
-// --sock overrides it explicitly. --tcp=host:port + --token=.. target a
-// remote daemon over TCP instead.
+// --sock overrides it explicitly. --remote=<ticket or [host] name> targets
+// another machine's daemon over gctnet instead.
 //
 // Cross-platform: serves on macOS (unix socket, .app-bundled) and Linux
 // (unix socket + optional TCP). Paths honor $HOME first (agentHome-style:
@@ -53,87 +53,100 @@ let env = ProcessInfo.processInfo.environment
 var sockPath = env["GCT_SOCK"] ?? supportDir + "/daemon.sock"
 let statePath = env["GCT_STATE"] ?? supportDir + "/state.json"
 let pidPath = env["GCT_PID"] ?? supportDir + "/daemon.pid"
-// TCP serve: --port=N (or GCT_PORT) opens a TCP listener alongside the
-// unix socket; --token=.. (or GCT_TOKEN) gates it (empty = open).
+// Network serve: --port=N (or GCT_PORT) puts this daemon on gctnet: iroh on
+// UDP N, plus a relay for everyone on --relay=M (GCT_RELAY, default 7422,
+// "off" for none) advertised as --relay-host=a,b (GCT_RELAY_HOST, default
+// this machine's IPv4 addresses). --token=.. (or GCT_TOKEN) gates it; see
+// TokenStore for the saved one. --web=N (GCT_WEB) opens the browser door on
+// TCP N, self-signed unless --web-cert/--web-key (GCT_WEB_CERT/_KEY) name PEMs.
+let defaultRelayPort: UInt16 = 7422
+let relayOff = "off"
 var tcpPort: UInt16? {
     if let p = env["GCT_PORT"], let n = UInt16(p), n > 0 { return n }
     return nil
 }
-var tcpToken: String {
-    env["GCT_TOKEN"] ?? ""
-}
-// TCP client target: --tcp=host:port (or GCT_TCP) routes CLI subcommands
-// over TCP instead of the unix socket; --token=.. (or GCT_TOKEN) auths.
-var tcpTarget: String? {
-    env["GCT_TCP"]
+// CLI target: --remote=<ticket|[host.<name>]> (or GCT_REMOTE) routes
+// subcommands to that daemon instead of the local socket.
+var remoteTarget: String? {
+    env["GCT_REMOTE"]
 }
 
 var args = Array(CommandLine.arguments.dropFirst())
-// Early flags applying to every subcommand (serve + CLI):
-// --sock=<p>|--sock <p>, --tcp=<host:port>|--tcp <host:port>,
-// --token=<t>|--token <t>, --port=<n>|--port <n>.
+// Early flags applying to every subcommand (serve + CLI), as --flag=v or
+// --flag v: --sock, --remote, --token, --port, --relay, --relay-host.
 var cliToken: String?
-var cliTCPTarget: String? = tcpTarget
+var cliRemote: String? = remoteTarget
 var servePort: UInt16? = tcpPort
-var serveToken: String = tcpToken
-var i = 0
-while i < args.count {
-    if args[i] == "--sock", i + 1 < args.count {
-        sockPath = args[i + 1]
-        args.remove(at: i + 1); args.remove(at: i)
-    } else if args[i].hasPrefix("--sock=") {
-        sockPath = String(args[i].dropFirst("--sock=".count))
-        args.remove(at: i)
-    } else if args[i] == "--tcp", i + 1 < args.count {
-        cliTCPTarget = args[i + 1]
-        args.remove(at: i + 1); args.remove(at: i)
-    } else if args[i].hasPrefix("--tcp=") {
-        cliTCPTarget = String(args[i].dropFirst("--tcp=".count))
-        args.remove(at: i)
-    } else if args[i] == "--token", i + 1 < args.count {
-        cliToken = args[i + 1]
-        args.remove(at: i + 1); args.remove(at: i)
-    } else if args[i].hasPrefix("--token=") {
-        cliToken = String(args[i].dropFirst("--token=".count))
-        args.remove(at: i)
-    } else if args[i] == "--port", i + 1 < args.count {
-        servePort = UInt16(args[i + 1])
-        args.remove(at: i + 1); args.remove(at: i)
-    } else if args[i].hasPrefix("--port=") {
-        servePort = UInt16(String(args[i].dropFirst("--port=".count)))
-        args.remove(at: i)
-    } else {
-        i += 1
+var relaySetting: String? = env["GCT_RELAY"]
+var relayHosts: String = env["GCT_RELAY_HOST"] ?? ""
+var webPort: UInt16? = env["GCT_WEB"].flatMap { UInt16($0) }
+var webCert: String = env["GCT_WEB_CERT"] ?? ""
+var webKey: String = env["GCT_WEB_KEY"] ?? ""
+
+// Takes --name=v or --name v off args; nil when absent.
+func takeFlag(_ name: String) -> String? {
+    var found: String?
+    var i = 0
+    while i < args.count {
+        if args[i] == "--" + name, i + 1 < args.count {
+            found = args[i + 1]
+            args.remove(at: i + 1); args.remove(at: i)
+        } else if args[i].hasPrefix("--\(name)=") {
+            found = String(args[i].dropFirst(name.count + 3))
+            args.remove(at: i)
+        } else {
+            i += 1
+        }
     }
+    return found
 }
-// Serve reads its token from --token/GCT_TOKEN; CLI sends it (flag wins).
-if cliTCPTarget == nil, let t = cliToken { serveToken = t }
-let cliAuthToken: String? = cliToken ?? (env["GCT_TOKEN"]?.isEmpty == false ? env["GCT_TOKEN"] : nil)
+
+if let v = takeFlag("sock") { sockPath = v }
+if let v = takeFlag("remote") { cliRemote = v }
+if let v = takeFlag("token") { cliToken = v }
+if let v = takeFlag("port") { servePort = UInt16(v) }
+if let v = takeFlag("relay") { relaySetting = v }
+if let v = takeFlag("relay-host") { relayHosts = v }
+if let v = takeFlag("web") { webPort = UInt16(v) }
+if let v = takeFlag("web-cert") { webCert = v }
+if let v = takeFlag("web-key") { webKey = v }
+if takeFlag("tcp") != nil {
+    die("--tcp is gone: TCP links are replaced by gctnet. Use --remote=<ticket> (`gctd ticket` there) or a [host.<name>] name")
+}
+let cliAuthToken: String = cliToken ?? env["GCT_TOKEN"] ?? ""
 
 // MARK: - CLI client
 
 // One-shot connection: greet (drains the server's eager welcome), run,
 // drain the tagged reply, close. The daemon's serve() always emits a
 // welcome on connect, then answers each request — so every command reads
-// exactly: welcome, answer. Routes over TCP (--tcp/GCT_TCP) with the auth
-// token (--token/GCT_TOKEN), else the local unix socket.
+// exactly: welcome, answer. Routes to --remote/GCT_REMOTE (a ticket with
+// --token/GCT_TOKEN, or ssh), else the local unix socket.
 final class GCTClient {
     let conn: Conn
+    // Kept alive as long as the connection: its streams ride on it.
+    private var net: NetNode?
+
     init?() {
-        if let target = cliTCPTarget, let (host, port) = parseTCP(target) {
-            let fd = connectTCP(host: host, port: port)
-            guard fd >= 0 else { return nil }
-            conn = Conn(fd: fd)
-            // Auth first: wrong/missing token gets errorReply, no welcome.
-            _ = conn.send(tag: .hello, json: Hello(token: cliAuthToken))
-        } else if cliTCPTarget != nil {
-            return nil // malformed --tcp target
-        } else {
+        guard let target = cliRemote else {
             let fd = connectUnixSocket(sockPath)
             guard fd >= 0 else { return nil }
             conn = Conn(fd: fd)
+            _ = conn.readFrame() // eager welcome
+            return
         }
-        _ = conn.readFrame() // eager welcome (or errorReply on bad token)
+
+        let host = remoteHost(target)
+        do {
+            if case .ticket = host.address {
+                net = try NetNode.dialer(relays: PeerConfig.loadRelays())
+            }
+            conn = Conn(fd: try RemoteLink.connect(host, net: net))
+        } catch {
+            die("\(host.address?.shown ?? target): \(error)", .unreachable)
+        }
+        _ = conn.send(tag: .hello, json: Hello(version: ProtoVersion))
+        _ = conn.readFrame() // eager welcome
     }
     // Next reply frame. Broadcast state updates (paneMeta/groupMeta/...)
     // may arrive first on a busy daemon — skip those; the tagged replies
@@ -151,7 +164,7 @@ final class GCTClient {
         return nil
     }
     func welcome() -> Welcome? {
-        _ = conn.send(tag: .listPanes, json: Hello(version: ProtoVersion, token: cliAuthToken))
+        _ = conn.send(tag: .listPanes, json: Hello(version: ProtoVersion))
         // Other clients' creates may broadcast first: skip to the answer.
         while let f = nextReply() {
             if f.tag == .errorReply {
@@ -165,21 +178,22 @@ final class GCTClient {
     }
 }
 
-// "host:port" (port optional, default GCTDefaultPort). Bracketed IPv6
-// ("[::1]:7420") and bare hostnames work.
-func parseTCP(_ s: String) -> (String, UInt16)? {
-    var host = s, port = GCTDefaultPort
-    if s.hasPrefix("["), let end = s.firstIndex(of: "]") {
-        host = String(s[s.index(after: s.startIndex)..<end])
-        let rest = s[s.index(after: end)...]
-        if rest.hasPrefix(":"), let n = UInt16(rest.dropFirst()) { port = n }
-        else if !rest.isEmpty { return nil }
-    } else if let colon = s.lastIndex(of: ":"), s[s.index(after: colon)...].allSatisfy(\.isNumber),
-              let n = UInt16(s[s.index(after: colon)...]) {
-        host = String(s[..<colon]); port = n
+// --remote's target: a ticket, "ssh <dest>", or a [host.<name>] from config
+// (whose token is used unless --token says otherwise).
+func remoteHost(_ target: String) -> PeerHost {
+    if let known = PeerConfig.load().first(where: { $0.name == target }) {
+        var h = known
+        if cliToken != nil || env["GCT_TOKEN"] != nil { h.token = cliAuthToken }
+        return h
     }
-    guard !host.isEmpty else { return nil }
-    return (host, port)
+    switch RemoteAddress.parse(target) {
+    case .ticket(let t):
+        return PeerHost(name: target, ticket: t, token: cliAuthToken)
+    case .ssh(let dest):
+        return PeerHost(name: target, ssh: dest)
+    case nil:
+        die("--remote: not a ticket, ssh destination or [host] name: \(target)", .usage)
+    }
 }
 
 let sendUsage = "send <pane> [text]... [--no-newline] [--paste]  (no text: read stdin)"
@@ -338,6 +352,59 @@ func hudPlacement(corner raw: String, _ f: [String: String], size: Extent) -> Hu
                         w: size.w, h: size.h)
 }
 
+// open's size, from exactly one of job= (cells by what it's for), cells=
+// (cols,rows) or size= (points, or w%,h% of the caller). rect= sizes
+// itself. None is an error: no default fits every job.
+//   job=agent      100x50 cells
+//   cells=40,80    40 cols, 80 rows
+//   size=33%,100%  a third of the caller, full height
+func openExtent(_ f: [String: String], cells: CellMetrics, caller: Rect?) -> Extent {
+    let given = ["job", "cells", "size", "rect"].filter { f[$0] != nil }
+    let jobs = Job.allCases.map(\.rawValue).joined(separator: "|")
+    guard !given.isEmpty else {
+        bad("open needs a size: job=\(jobs), cells=cols,rows, size=w,h (points) or w%,h% (of the caller)")
+    }
+    guard given.count == 1 else {
+        bad("pick one of \(given.map { "\($0)=" }.joined(separator: ", "))")
+    }
+
+    if let raw = f["job"] {
+        guard let job = Job(rawValue: raw) else { bad("job must be \(jobs), got \(raw)") }
+        return cells.frame(cols: job.cells.cols, rows: job.cells.rows)
+    }
+    if let raw = f["cells"] {
+        guard let g = try? Grid.cells(raw) else { bad("cells must be cols,rows, got \(raw)") }
+        return cells.frame(cols: g.cols, rows: g.rows)
+    }
+    guard let raw = f["size"] else { return Extent(w: 0, h: 0) }
+
+    do {
+        return try Placement.size(raw, caller: caller)
+    } catch SizeError.needsCaller {
+        bad("size=\(raw) is a share of the calling pane; there is none (use w,h)")
+    } catch {
+        bad("size must be w,h or w%,h%, got \(raw)")
+    }
+}
+
+// What a refusal suggests instead: open takes cells, move and hud points.
+enum FloorHint: String {
+    case cells = "use job= or cells=cols,rows"
+    case points = "sizes are points"
+}
+
+// Refuses a pane under the cell floor, saying what it would have been:
+// size=120,30 reads as points, not cols,rows.
+func needFloor(_ e: Extent, cells: CellMetrics, hint: FloorHint) {
+    guard !cells.fits(e) else { return }
+
+    let g = cells.grid(of: e)
+    let f = cells.floor
+    bad("\(Int(e.w))x\(Int(e.h))pt is \(g.cols)x\(g.rows) cells; the smallest pane is "
+        + "\(CellMetrics.minCols)x\(CellMetrics.minRows) (\(Int(f.w.rounded(.up)))x\(Int(f.h.rounded(.up)))pt); "
+        + hint.rawValue)
+}
+
 // `for=10m`: how long wait gives up after. Absent = forever.
 func waitLimit(_ f: [String: String]) -> TimeInterval? {
     guard let raw = f["for"] else { return nil }
@@ -404,6 +471,80 @@ func stripANSI(_ s: String) -> String {
     return out
 }
 
+// A flag beats the saved file; neither means open.
+func launchToken(_ store: TokenStore) -> (String, TokenSource) {
+    let weakTokenChars = 16
+    if cliToken != nil || env["GCT_TOKEN"] != nil {
+        if !cliAuthToken.isEmpty, cliAuthToken.count < weakTokenChars {
+            log("token is short: `gctd token rotate` makes a strong one")
+        }
+        return (cliAuthToken, cliAuthToken.isEmpty ? .none : .flag)
+    }
+    if let saved = store.load() {
+        return (saved, .file)
+    }
+    return ("", .none)
+}
+
+// --port puts the daemon on the network; without it the node only dials the
+// [host.*] peers. A node that can't start leaves the daemon local-only.
+func startNet(dir: String) -> (NetNode?, NetNode.Role) {
+    let relays = PeerConfig.loadRelays()
+    guard let port = servePort else {
+        do {
+            return (try NetNode(dir: dir, role: .client, relays: relays), .client)
+        } catch {
+            log("network: \(error)")
+            return (nil, .client)
+        }
+    }
+
+    var relayPort = defaultRelayPort
+    if let setting = relaySetting {
+        relayPort = setting == relayOff ? 0 : UInt16(setting) ?? defaultRelayPort
+    }
+    let hosts = relayHosts.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+    do {
+        let net = try NetNode(dir: dir, role: .serve, port: port, relayPort: relayPort,
+                              relayHosts: hosts, relays: relays)
+        return (net, .serve)
+    } catch {
+        log("network on udp \(port): \(error); local socket only")
+        return (nil, .serve)
+    }
+}
+
+// --web: the browser door. Its sessions reach the server like any network
+// peer's; no token, no way in. Flags and env beat `[web]` in config.toml,
+// which is how the daemon the app launches gets one:
+//
+//   [web]
+//   port = 7443
+//   cert = "/path/fullchain.pem"   # optional, with key; else self-signed
+//   key = "/path/privkey.pem"
+func startWeb(_ net: NetNode?) {
+    let saved = PeerConfig.table("web")
+    if webPort == nil {
+        webPort = saved["port"].flatMap { UInt16($0) }
+    }
+    if webCert.isEmpty, webKey.isEmpty {
+        webCert = saved["cert"] ?? ""
+        webKey = saved["key"] ?? ""
+    }
+    guard let port = webPort, port > 0 else { return }
+    guard let net else {
+        log("web on tcp \(port): no network node; door closed")
+        return
+    }
+
+    do {
+        let fingerprint = try net.openWeb(port: port, cert: webCert, key: webKey)
+        log("web on https://<this machine>:\(port) (cert sha256 \(fingerprint))")
+    } catch {
+        log("web on tcp \(port): \(error)")
+    }
+}
+
 func usage() -> Never {
     fputs(helpText(nil) ?? "", stderr)
     exit(CLIExit.usage.rawValue)
@@ -434,9 +575,14 @@ guard let verb = args.first else {
 
     let state = StateStore(path: statePath)
     // Next to state.json, so isolated instances (GCT_STATE) get their own.
-    let idPath = (statePath as NSString).deletingLastPathComponent + "/daemon.id"
-    let server = Server(state: state, sockPath: sockPath,
-                        tcpPort: servePort, token: serveToken,
+    let stateDir = (statePath as NSString).deletingLastPathComponent
+    let idPath = stateDir + "/daemon.id"
+    let tokenStore = TokenStore(path: stateDir + "/token")
+    let (token, source) = launchToken(tokenStore)
+    let (net, role) = startNet(dir: stateDir + "/net")
+    startWeb(net)
+    let server = Server(state: state, sockPath: sockPath, net: net, netRole: role,
+                        token: token, tokenSource: source, tokenStore: tokenStore,
                         daemonID: DaemonID.load(path: idPath))
 
     signal(SIGPIPE, SIG_IGN)
@@ -567,34 +713,30 @@ case "open":
     if let corner = f["hud"] {
         if w.version < HudProtoVersion { die(staleHud) }
         if side != nil || f["rect"] != nil { bad("hud= docks to the screen; drop side= and rect=") }
-        guard let s = f["size"], !s.contains("%") else { bad("hud=\(corner) needs size=w,h in screen points") }
+        if f["size"]?.contains("%") == true { bad("hud=\(corner) takes job=, cells= or size=w,h in screen points") }
     }
-    // A caller's own size is the wrong size for the job; make it say one.
-    if caller != nil, f["size"] == nil, f["rect"] == nil {
-        bad("open needs size=w,h or w%,h% (or rect=); size it for the job, not the caller")
-    }
-    var extent = Extent(w: anchor.w, h: anchor.h)
-    if let me = caller { extent = Extent(w: me.rect.w, h: me.rect.h) }
-    if let s = f["size"] {
-        do {
-            extent = try Placement.size(s, caller: caller?.rect)
-        } catch SizeError.needsCaller {
-            bad("size=\(s) is a share of the calling pane; there is none (use w,h)")
-        } catch {
-            bad("size must be w,h or w%,h%, got \(s)")
-        }
-    }
-    anchor.w = extent.w
-    anchor.h = extent.h
+    // No default size, caller or not: say one fit for the job.
+    let cells = w.cells ?? .fallback
+    var extent = openExtent(f, cells: cells, caller: caller?.rect)
     if let me = caller { anchor = Placement.beside(me.rect, side: side ?? .right, size: extent) }
     // Explicit rect=x,y,w,h (world points) pins the spot; still resolved.
-    if let r = f["rect"] { anchor = parseRect(r) }
+    if let r = f["rect"] {
+        anchor = parseRect(r)
+        extent = Extent(w: anchor.w, h: anchor.h)
+    } else if caller == nil {
+        anchor.w = extent.w
+        anchor.h = extent.h
+    }
+    needFloor(extent, cells: cells, hint: .cells)
     // No cwd= opens where the caller stands (agents expect `cd repo; gctd
     // open cmd=make` to build the repo, not $HOME).
     // host= opens on a peer, where this machine's cwd means nothing.
     let peerHost = f["host"]
     if peerHost != nil, w.version < PeerProtoVersion { die(stalePeers) }
     let cwd = f["cwd"] ?? (peerHost == nil ? FileManager.default.currentDirectoryPath : nil)
+    // worktree=<branch>: the daemon finds or makes it from the repo cwd is in.
+    if f["worktree"] != nil, w.version < WorktreeProtoVersion { die(staleWorktree) }
+    if f["worktree"] != nil, cwd == nil { bad("worktree= on host= needs cwd= in a repo on that host") }
     let reqID = UUID().uuidString
     let hud = f["hud"].map { hudPlacement(corner: $0, f, size: extent) }
     if hud != nil { join = nil }
@@ -603,7 +745,7 @@ case "open":
         joinGroup: join, joinDirection: join == nil ? nil : (side ?? .right).rawValue,
         keepOpen: keepOpen,
         parent: parent ?? (f["rect"] == nil ? callerLink : nil), reqID: reqID,
-        host: peerHost, hud: hud))
+        host: peerHost, hud: hud, worktree: f["worktree"]))
     // Answer is a paneCreated broadcast; errorReply on spawn failure.
     // Tag-check first: a stray broadcast decodes as nothing, not as the
     // wrong reply (all reply shapes are [$id] flat strings otherwise).
@@ -823,6 +965,7 @@ case "move":
     guard let w = c.welcome() else { die("no reply from daemon") }
     guard let pane = resolvePane(w, rest[0]) else { missing("pane \(rest[0])") }
     let rect = parseRect(String(rest[1].dropFirst("rect=".count)))
+    needFloor(Extent(w: rect.w, h: rect.h), cells: w.cells ?? .fallback, hint: .points)
     _ = c.conn.send(tag: .movePane, json: MovePane(id: pane.id, rect: rect))
     exit(0)
 
@@ -849,6 +992,7 @@ case "hud":
         } catch {
             bad("size must be w,h in screen points, got \(s)")
         }
+        needFloor(extent, cells: w.cells ?? .fallback, hint: .points)
     }
     let place = hudPlacement(corner: f["corner"] ?? "top-left", f, size: extent)
     _ = c.conn.send(tag: .setHud, json: SetHud(id: pane.id, hud: place, rect: pane.rect))
@@ -967,6 +1111,43 @@ case "wait":
 
 case "lua":
     runLua(rest)
+
+case "bridge":
+    runBridge()
+
+case "tunnel":
+    runTunnel(rest)
+
+case "stats":
+    runStats(rest)
+
+case "quota":
+    runQuota(rest)
+
+case "ticket":
+    // ticket [--relays]: what another machine needs to link here.
+    let info = netInfo(NetQuery(action: .show))
+    guard let ticket = info.ticket else { die("not on the network: start gctd with --port", .failed) }
+    print(rest.contains("--relays") ? info.relays.joined(separator: "\n") : ticket)
+    exit(0)
+
+case "token":
+    // token | token set <t> | token rotate
+    let query: NetQuery
+    switch rest.first {
+    case nil: query = NetQuery(action: .show)
+    case "rotate": query = NetQuery(action: .rotate)
+    case "set":
+        guard rest.count == 2 else { bad("token set <token>") }
+        query = NetQuery(action: .set, token: rest[1])
+    default: bad("token [set <token> | rotate]")
+    }
+    let info = netInfo(query)
+    print(info.token.isEmpty ? "(none: anyone with the ticket gets in)" : info.token)
+    if query.action != .show, info.source == .flag {
+        log("note: this daemon was launched with --token/GCT_TOKEN, which wins again at its next launch")
+    }
+    exit(0)
 
 case "help", "--help", "-h":
     printHelp(rest.first)

@@ -6,9 +6,9 @@
 //                                                 "command": "gctd agent context || exit 0",
 //                                                 "timeout": 15 } ] } ] } }
 //
-// An entry is ours when it runs gctd's `agent context` or `notify self --hook`,
-// whatever path (or older verb) wrote it, so reruns migrate it in place
-// instead of stacking a twin.
+// An entry is ours when it runs gctd's `agent context`, `agent guard` or
+// `notify self --hook`, whatever path (or older verb) wrote it, so reruns
+// migrate it in place instead of stacking a twin.
 
 import Foundation
 
@@ -27,7 +27,7 @@ enum JSONFile {
     case parsed(JSONObject)
 }
 
-private let ownedVerbs = ["agent context", "agent-setup context", "notify self --hook"]
+private let ownedVerbs = ["agent context", "agent-setup context", "agent guard", "notify self --hook"]
 
 private func isOurs(_ hook: JSONObject) -> Bool {
     guard let cmd = hook["command"] as? String else { return false }

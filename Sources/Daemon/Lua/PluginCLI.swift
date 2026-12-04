@@ -8,7 +8,7 @@
 
 import Foundation
 
-private let pluginUsage = "plugin install [owner/repo | url] [--name NAME] [--ref REF] | list [--json] | update [name] | remove <name>"
+private let pluginUsage = "plugin install [owner/repo | url | stats | quota] [--name NAME] [--ref REF] | list [--json] | update [name] | remove <name>"
 private let shortCommit = 7
 private let dash = "-"
 private let byHand = "(local)"

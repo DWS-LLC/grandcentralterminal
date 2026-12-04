@@ -23,6 +23,9 @@ final class SessionCanvas {
     var peers = [PeerInfo]()
     // Its daemon has told us what it holds; before that, empty means unknown.
     var welcomed = false
+    // Rects we glided panes to and told the daemon, oldest first, until
+    // their echoes come back (CanvasMotion).
+    var aims = [PaneID: [Rect]]()
 
     /// Panes wearing the "●" that nobody has looked at yet.
     var unread: Int { panes.values.filter(\.hasNotice).count }

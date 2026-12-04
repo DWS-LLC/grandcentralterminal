@@ -1,4 +1,5 @@
-// Framed connection over a socket fd (unix or TCP), used by both sides.
+// Framed connection over a socket fd (the unix socket, or one end of a
+// gctnet stream or an ssh bridge), used by both sides.
 // One reader thread per connection; writes are serialized.
 //
 // Portable: no Darwin module — Glibc on Linux, Darwin on macOS.
@@ -10,8 +11,6 @@ import Foundation
 #if os(Linux) && canImport(Musl)
 import Musl
 #endif
-// Default TCP port for remote daemons (config/CLI override per host).
-public let GCTDefaultPort: UInt16 = 7420
 public struct Frame {
     public var tag: MsgTag
     public var paneID: PaneID?
@@ -212,114 +211,6 @@ public func connectUnixSocket(_ path: String) -> Int32 {
     return fd
 }
 
-#if canImport(Darwin)
-// A peer that vanishes (sleep, wifi flip, host killed) never sends a FIN, so
-// the read loop would wait forever. Probes make it notice: idle 15s, then 3
-// misses 5s apart, ~30s to a dropped connection.
-private func armKeepalive(_ s: Int32) {
-    let size = socklen_t(MemoryLayout<Int32>.size)
-    var on: Int32 = 1
-    var idle: Int32 = 15
-    var interval: Int32 = 5
-    var misses: Int32 = 3
-    setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, &on, size)
-    setsockopt(s, IPPROTO_TCP, TCP_KEEPALIVE, &idle, size)
-    setsockopt(s, IPPROTO_TCP, TCP_KEEPINTVL, &interval, size)
-    setsockopt(s, IPPROTO_TCP, TCP_KEEPCNT, &misses, size)
-}
-#endif
-
-public func connectTCP(host: String, port: UInt16) -> Int32 {
-    var hints = addrinfo()
-    hints.ai_family = AF_UNSPEC
-    hints.ai_socktype = sockStream
-    var res: UnsafeMutablePointer<addrinfo>?
-    let portStr = String(port)
-    let rc = host.withCString { h in
-        portStr.withCString { p in
-            getaddrinfo(h, p, &hints, &res)
-        }
-    }
-    guard rc == 0, let list = res else { return -1 }
-    defer { freeaddrinfo(list) }
-    var fd: Int32 = -1
-    var ai: UnsafeMutablePointer<addrinfo>? = list
-    while let cur = ai {
-        let a = cur.pointee
-        let s = socket(a.ai_family, a.ai_socktype, a.ai_protocol)
-        if s >= 0 {
-            // Short connect timeout so a dead host fails fast, not in 75s.
-            var tv = timeval(tv_sec: 5, tv_usec: 0)
-            setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv,
-                       socklen_t(MemoryLayout<timeval>.size))
-            setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv,
-                       socklen_t(MemoryLayout<timeval>.size))
-            if connect(s, a.ai_addr, a.ai_addrlen) == 0 {
-                // Connected: back to blocking (framing does its own short
-                // write timeouts per frame).
-                tv = timeval(tv_sec: 0, tv_usec: 0)
-                setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv,
-                           socklen_t(MemoryLayout<timeval>.size))
-                setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv,
-                           socklen_t(MemoryLayout<timeval>.size))
-                #if canImport(Darwin)
-                armKeepalive(s)
-                #endif
-                fd = s
-                break
-            }
-            _ = closeSocket(s)
-        }
-        ai = a.ai_next
-    }
-    return fd
-}
-
-public func listenTCP(port: UInt16) -> Int32 {
-    var hints = addrinfo()
-    hints.ai_family = AF_UNSPEC
-    hints.ai_socktype = sockStream
-    hints.ai_flags = AI_PASSIVE
-    var res: UnsafeMutablePointer<addrinfo>?
-    let portStr = String(port)
-    guard portStr.withCString({ getaddrinfo(nil, $0, &hints, &res) }) == 0,
-          let list = res else { return -1 }
-    defer { freeaddrinfo(list) }
-    var listenFD: Int32 = -1
-    var ai: UnsafeMutablePointer<addrinfo>? = list
-    while let cur = ai {
-        let a = cur.pointee
-        let s = socket(a.ai_family, a.ai_socktype, a.ai_protocol)
-        if s >= 0 {
-            var one: Int32 = 1
-            setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one,
-                       socklen_t(MemoryLayout<Int32>.size))
-            // Dual-stack: accept v4 on the v6 socket when the OS allows.
-            var v6only: Int32 = 0
-#if os(Linux)
-#if canImport(Musl)
-            // Musl imports these as plain Int32 — direct call.
-            setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, &v6only,
-                       socklen_t(MemoryLayout<Int32>.size))
-#else
-            // IPPROTO_IPV6 is Int, IPV6_V6ONLY is Int32 on Glibc.
-            setsockopt(s, Int32(IPPROTO_IPV6), IPV6_V6ONLY, &v6only,
-                       socklen_t(MemoryLayout<Int32>.size))
-#endif
-#else
-            setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, &v6only,
-                       socklen_t(MemoryLayout<Int32>.size))
-#endif
-            if bind(s, a.ai_addr, a.ai_addrlen) == 0, listen(s, 8) == 0 {
-                listenFD = s
-                break
-            }
-            _ = closeSocket(s)
-        }
-        ai = a.ai_next
-    }
-    return listenFD
-}
 // SOCK_STREAM is Int32 on Darwin, a typed enum on Glibc, plain
 // Int32 on Musl — one shim each.
 #if os(Linux)

@@ -31,6 +31,8 @@ mkdir -p lib Sources/CGhostty
 /bin/cp -f "$LIBGHOSTTY_A" lib/libghostty.a
 /bin/cp -f vendor/ghostty/include/ghostty.h Sources/CGhostty/ghostty.h
 
+scripts/build-net.sh
+
 # Release build only: `make build` would overwrite the live gctd.
 echo "== swift build =="
 swift build -c release

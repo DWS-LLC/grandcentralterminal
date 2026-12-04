@@ -1,5 +1,5 @@
 // HostHub: the canvas's connections to the daemons of every attached session
-// ("local" unix socket, plus each attached [host.<name>] over TCP).
+// ("local" unix socket, plus each attached [host.<name>] over gctnet or ssh).
 //
 // PaneIDs are only unique per daemon, so the hub maps every (owner, PaneID)
 // pair to a stable canvas PaneID and tags each pane's host field: the owner
@@ -12,8 +12,25 @@
 import Foundation
 import Common
 
+struct DialError: Error, CustomStringConvertible {
+    let description: String
+}
+
 final class HostHub {
     weak var view: CanvasView?
+
+    private static let noWelcome = "linked, but no daemon answered (ssh: is gctd on the PATH there?)"
+
+    // This app's network node: dials only, keeps no identity. Made on first
+    // use, off-main (it blocks).
+    private static let net: NetNode? = {
+        do {
+            return try NetNode.dialer(relays: PeerConfig.loadRelays())
+        } catch {
+            NSLog("[gct] network: \(error)")
+            return nil
+        }
+    }()
 
     // Owner -> live connection. "local" is the unix socket.
     private var conns = [String: CanvasConn]()
@@ -41,12 +58,24 @@ final class HostHub {
         return true
     }
 
-    /// TCP remote. Nil/false when unreachable or the token is wrong
-    /// (CanvasConn's init gates on the welcome).
+    /// Another machine's daemon, by ticket (gctnet) or ssh. Throws why not:
+    /// unreachable, bad token, not the daemon the ticket names.
     /// Blocks up to the connect timeout, so off-main callers only.
-    static func dial(_ h: GCTRemoteHost) -> CanvasConn? {
-        CanvasConn(tcpHost: h.host, port: h.port, token: h.token,
-                   owner: h.name, proxy: h.proxy)
+    static func dial(_ h: GCTRemoteHost) throws -> CanvasConn {
+        let fd = try RemoteLink.connect(h.peer, net: net)
+        guard let conn = CanvasConn(remote: fd, owner: h.name) else {
+            throw DialError(description: noWelcome)
+        }
+        return conn
+    }
+
+    // localhost here ─► localhost on a [host.<name>] machine; see Tunnels.
+    private static let tunnels = Tunnels(net: { net })
+
+    /// The local port that reaches `remotePort` on `h`'s machine. Blocks
+    /// while the tunnel comes up, so off-main callers only.
+    static func tunnelPort(to h: GCTRemoteHost, remotePort: UInt16) throws -> UInt16 {
+        try tunnels.port(to: h.peer, remotePort: remotePort)
     }
 
     func adopt(_ c: CanvasConn, as name: String, delegate: CanvasConnDelegate) {
@@ -232,6 +261,19 @@ final class HostHub {
     func paneCwd(_ req: PaneCwd) {
         guard let (c, remote) = remotePane(req.id) else { return }
         c.paneCwd(PaneCwd(id: remote, cwd: req.cwd))
+    }
+
+    /// A file to (`put`) or from (`get`) the machine the pane runs on,
+    /// through the daemon that owns it. `done` runs on main, once.
+    func paneFile(_ id: PaneID, _ op: FileOp, path: String, data: Data? = nil,
+                  done: @escaping (FileReply) -> Void) {
+        let reqID = UUID().uuidString
+        guard let (c, remote) = remotePane(id) else {
+            done(FileReply(reqID: reqID, error: PaneFileNote.noDaemon))
+            return
+        }
+
+        c.paneFile(PaneFile(id: remote, reqID: reqID, op: op, path: path, data: data), done: done)
     }
 
     func reportEvent(_ e: PaneEvent) {

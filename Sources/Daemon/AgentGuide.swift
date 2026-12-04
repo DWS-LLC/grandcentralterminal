@@ -63,11 +63,13 @@ pick the pane, and ask if it isn't obvious.
 
 | The user asks | You run |
 |---|---|
-| start the dev server, tell me when it's up | `ID=$(gctd open name=dev size=480,240 cmd="npm run dev")`, then `gctd dump $ID --strip-ansi limit=2000` until it says ready |
+| start the dev server, tell me when it's up | `ID=$(gctd open name=dev job=server cmd="npm run dev")`, then `gctd dump $ID --strip-ansi limit=2000` until it says ready |
 | run the tests, fix what fails | `ID=$(gctd open --keep-open name=tests side=right size=50%,100% cmd="pytest -q")`, `gctd wait $ID for=10m`, then `gctd dump $ID --strip-ansi limit=2000` for the failures, fix, `gctd close $ID` |
-| only need pass or fail | `gctd open --wait name=build size=640,360 cmd="make"`. Exit status is the command's |
+| only need pass or fail | `gctd open --wait name=build job=server cmd="make"`. Exit status is the command's |
 | type into a REPL (psql) | `gctd send psql "select count(*) from users;"`, then `gctd dump psql --strip-ansi limit=2000` |
-| tail a log | `gctd open name=api-log size=900,640 cmd="tail -f api.log"` |
+| tail a log | `gctd open name=api-log job=log cmd="tail -f api.log"` |
+| hand work to a subagent | `gctd open name=<task> job=agent cmd="claude ..."`: big enough that the user can follow its log |
+| subagents on separate branches, same repo | add `worktree=<branch>` to each: its own checkout beside the repo (`/code/app-<branch>`), made once, reused after, so two agents never edit the same files |
 | run it on another machine | add `host=<peer>`; `gctd hosts` lists them |
 | ping me when it's done | `gctd notify self "tests are green"` |
 | react to events, hold a timer, script several steps | `gctd lua script.lua` or `gctd lua -e '...'`: `gct.on("terminal.child_exited", fn)`, `gct.pane.open{...}`. See docs/scripting.md in the repo |
@@ -76,19 +78,32 @@ pick the pane, and ask if it isn't obvious.
 | name or rename a pane | `gctd rename <pane> name=server` |
 | tie a pane to the one it came from | `gctd open parent=<id> ...` wires a cable to `<id>`; opening from a pane does it for you |
 | show a pane's progress in its titlebar | print OSC 7501: `printf '\033]7501;state=working:app=build:progress=40\033\\'`. States `working`, `blocked`, `done`, `error`; `msg=<base64>` adds text |
-| "top in a narrow pane on the right" | `gctd open name=top side=right size=33%,100% cmd=top` |
+| "top in a narrow pane on the right" | `gctd open name=top side=right job=column cmd=top` |
 | "put it below / to the left" | `side=below size=100%,30%`, `side=left size=40%,100%` |
-| "keep it on screen while I move around", a stat monitor, chart or log watcher | a HUD: `gctd open name=mon hud=top-left size=340,120 cmd=<tui>`. See HUDs below |
+| "keep it on screen while I move around", a stat monitor, chart or log watcher | a HUD: `gctd open name=mon hud=top-left job=column cmd=<tui>`. See HUDs below |
 | make the text bigger or smaller | `gctd font +2`, `gctd font -2`, `gctd font reset` (add a pane to change only it) |
 | switch to session "X" | `gctd session X` (`local` or a name from `gctd hosts`). The canvas then hears only X's daemon, so to switch back run `gctd session local` from a pane on X |
 
-`size=w,h` is in world points: `480,240` for a task, `900,640` for a log.
-`size=33%,100%` is a share of your own pane's width and height. `side=` picks
-which edge of your pane it lands on: `right` (default), `left`, `above`,
-`below`. Both need you to be in a pane (or `parent=`), and the daemon still
-keeps clear of everything else. From a pane `open` refuses without `size=` (or
-`rect=`): your own size is never the default, so size it for the job. Outside a
-pane it defaults to 900,560.
+## Size it for the job
+
+`open` refuses without a size. Pick it by what the pane is for, in cells:
+
+| The pane is | `job=` | cols x rows |
+|---|---|---|
+| a subagent the user follows along | `agent` | 100x50 |
+| a log tail, wide lines | `log` | 160x40 |
+| a dev server, a build | `server` | 100x30 |
+| a progress monitor, a wide bar | `progress` | 100x20 |
+| an agent or stat monitor, a tall column | `column` | 40x80 |
+
+None fits: `cells=cols,rows`. Nothing under 20x20 cells opens, HUDs
+included: `open` refuses it.
+
+`size=w,h` is **points**, not cells: `size=120,30` is a titlebar with no rows,
+and gets refused. Use it only for a share of your own pane,
+`size=33%,100%`. `side=` picks which edge of your pane it lands on: `right`
+(default), `left`, `above`, `below`. Both need you to be in a pane (or
+`parent=`), and the daemon still keeps clear of everything else.
 `open` never takes focus from the user, so a server can start behind their
 work. `gctd focus <id>` brings one forward when they ask.
 
@@ -132,26 +147,32 @@ chart, a log watcher. A server, a build or anything the user drives is still
 a normal pane.
 
 ```sh
-gctd open name=load hud=top-left size=340,120 cmd="..."
+gctd open name=load hud=top-left job=column cmd="..."
 ```
+
+Two are ready-made: `cmd="gctd stats"` (CPU per core, memory, GPU of the
+machine it runs on; add `host=<peer>` for another) and `cmd="gctd quota"`
+(Claude Code and Codex plan usage). `gctd stats --once` and `gctd quota --once`
+answer in one line when you only need the numbers.
 
 Put HUDs along the edges, like a sidebar, so the canvas keeps one big open
 area: camera fits, `⌘Z` and `⌘⇧Z` land beside HUDs, never under them.
 
-1. **Left edge first.** `hud=top-left`, stacked downward with `dy`: the first
-   sits at the default 16, the next at `dy = 16 + height above + 16`. Keep the
-   column narrow (about 340 wide) and three or four tall at most.
-2. **Then the bottom edge.** `hud=bottom-left`, stacked rightward with `dx`:
-   the next at `dx = 16 + width before + 16`. `bottom-right` ends the row.
+1. **Left edge first.** One `hud=top-left job=column` for agent or stat
+   monitors. A second goes below it at `dy = 16 + h above + 16` (`h` from
+   `gctd list --json`); `cells=40,20` keeps a stack short.
+2. **Then the bottom edge.** `hud=bottom-left job=progress` for progress bars
+   and log watchers, the next at `dx = 16 + w before + 16`. `bottom-right` ends
+   the row.
 3. **Right and top only when the user asks for it.**
 
 - `hud=` is `top-left`, `bottom-left`, `top-right` or `bottom-right`. `dx=` and
   `dy=` set the gap from that corner (default 16).
-- `size=w,h` is screen points and includes the 35pt titlebar: `340,120` is roughly
-  40 columns by 4 rows at the default font. The smallest is `160,120`. No `%`,
-  no `side=`, no `rect=`, no `group=`.
+- Size with `job=` or `cells=`, like any pane; 20x20 cells is the smallest.
+  `size=w,h` is screen points with the titlebar included. No `%`, no `side=`,
+  no `rect=`, no `group=`.
 - A HUD never takes focus. `gctd hud <pane> off` sends it back to the canvas;
-  `gctd hud <pane> on corner=bottom-left size=420,160` docks a pane you
+  `gctd hud <pane> on corner=bottom-left` docks a pane you
   already have.
 - The user hides every HUD with `⌘⇧O` and brings them back with it. Tell them.
 
@@ -159,13 +180,13 @@ Any command that prints the number or lines you care about becomes a monitor
 when it runs in a loop that redraws from the top. `printf '\033[H\033[J'` clears:
 
 ```sh
-# stats: load and disk, every 2s (top of the left column). Short lines: a
-# 340pt HUD is about 40 columns, and a wrapped line eats a row.
-gctd open name=stats hud=top-left size=340,120 \
+# stats: load and disk, every 2s (top of the left column). Short lines: 40
+# columns, and a wrapped line eats a row.
+gctd open name=stats hud=top-left cells=40,20 \
   cmd="while :; do printf '\033[H\033[J'; uptime | sed 's/.*load averages*: /load /'; df -h / | awk 'NR==2{print \"disk \" \$5 \" used, \" \$4 \" free\"}'; sleep 2; done"
 
 # log watcher: errors only, follows rotation (wide and short, along the bottom)
-gctd open name=errors hud=bottom-left size=560,160 \
+gctd open name=errors hud=bottom-left job=progress \
   cmd="tail -F app.log | grep --line-buffered -E 'ERROR|WARN'"
 
 # chart: a sparkline of any number you can print once per sample (load here)
@@ -178,7 +199,8 @@ while :; do sample; sleep 2; done | awk '
     s = ""; for (i = 0; i < n; i++) s = s b[int(v[i] / mx * 7) + 1]
     printf "\033[H\033[Jload  %s\nnow %s  peak %s\n", s, $1, mx; fflush() }'
 EOF
-gctd open name=load hud=top-left dy=152 size=340,120 cmd="sh /tmp/gct-load.sh"
+# below stats: dy = 16 + stats' h + 16, h from `gctd list --json`
+gctd open name=load hud=top-left dy=<16+h+16> cells=40,20 cmd="sh /tmp/gct-load.sh"
 ```
 
 Swap in what the user watches: `kubectl get pods | head -8`, `gh run list -L 5`,
@@ -194,7 +216,7 @@ them for what they show; close them with `gctd close` when the job is over.
 ## Rules
 
 1. `gctd open`, never `run_in_background`, for anything that outlives one command.
-2. Always `name=` (named for the task) and `size=` (fit to the output: wide for logs, narrow for `top`). `open` refuses without `size=` from a pane. Tell the user the name so they can look.
+2. Always `name=` (named for the task) and `job=` (or `cells=`): size by what it's for, never by guessing points. Tell the user the name so they can look.
 3. One group per task: `gctd group $A $B name=<task>`. Panes opened from a
    grouped pane join its group.
 4. `dump --strip-ansi` before you claim what a pane printed. Raw VT lies.
@@ -205,7 +227,7 @@ them for what they show; close them with `gctd close` when the job is over.
    `--keep-open` ones) when the work lands; a server the user still needs stays, named and grouped.
    `gctd list` before you finish.
 7. Never `gctd stop`: it kills the daemon and every pane.
-8. Never `rect=` a pane across the canvas. Place with `side=` and `size=`.
+8. Never `rect=` a pane across the canvas. Place with `side=` and `job=`.
 9. A HUD is for something the user glances at, small and few. Everything else is a normal pane.
 10. Exit status: 0 ok, 1 failed, 2 bad command line, 3 no such pane or ambiguous, 4 daemon unreachable, 124 `for=` ran out.
 

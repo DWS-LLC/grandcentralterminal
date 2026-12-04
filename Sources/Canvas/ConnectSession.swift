@@ -2,13 +2,13 @@
 //
 //   Session menu ┐
 //   ⌘P last row  ┼─► ConnectSheet ─► token ─► dial ─► shown as a session
-//   ⌘⇧P action   ┘   ▲                                    │
+//   ⌘⇧P action   ┘   ▲              (ticket)              │
 //   BeaconListener ──┘ daemons on the LAN                 └─► offer to save
-//                                                              (config.toml)
+//                      (their tickets)                         (config.toml)
 //
 // Until saved, the host lives in GCTConfig.sessionOnly: it reconnects like any
 // session, but quitting forgets it. A host already known (config or this run)
-// skips the token and just opens.
+// skips the token and just opens. An ssh address has no token to ask for.
 
 import AppKit
 import Common
@@ -38,7 +38,7 @@ private enum Recents {
 // host you said never to. Kept in defaults, not config: it's about you, not the machine.
 private enum SavePrefs {
     static func key(_ h: GCTRemoteHost) -> String {
-        "\(h.host.lowercased()):\(h.port)"
+        h.address?.key ?? h.name
     }
 
     static func asks(for key: String) -> Bool {
@@ -87,21 +87,33 @@ extension CanvasView {
     // MARK: Choices
 
     private func savedChoices() -> [SessionChoice] {
-        GCTConfig.knownRemotes.map {
-            SessionChoice(name: $0.name, host: $0.host, port: $0.port,
-                          source: canvases[$0.name] != nil ? .attached : .saved)
+        GCTConfig.knownRemotes.compactMap { h in
+            guard let address = h.address else { return nil }
+
+            return SessionChoice(name: h.name, address: address, origin: address.shown,
+                                 source: canvases[h.name] != nil ? .attached : .saved)
         }
     }
 
     // Heard on the network and not already in the list above.
     private func foundChoices(_ hosts: [DiscoveredHost]) -> [SessionChoice] {
-        hosts.filter { knownRemote(host: $0.address, port: $0.port) == nil }.map {
-            SessionChoice(name: $0.name, host: $0.address, port: $0.port, source: .found)
-        }
+        hosts.map { (host: $0, address: RemoteAddress.ticket($0.ticket)) }
+            .filter { knownRemote($0.address) == nil }
+            .map { SessionChoice(name: $0.host.name, address: $0.address, origin: $0.host.address, source: .found) }
     }
 
-    private func knownRemote(host: String, port: UInt16) -> GCTRemoteHost? {
-        GCTConfig.knownRemotes.first { $0.port == port && $0.host.lowercased() == host.lowercased() }
+    // Same daemon, whatever its ticket's addresses say today.
+    private func knownRemote(_ address: RemoteAddress) -> GCTRemoteHost? {
+        GCTConfig.knownRemotes.first { $0.address?.key == address.key }
+    }
+
+    // What to call a session nothing named: "me@box" and "-J bastion box"
+    // are both "box"; a ticket says nothing readable.
+    private func defaultName(for address: RemoteAddress) -> String {
+        guard case .ssh(let dest) = address,
+              let last = dest.split(whereSeparator: \.isWhitespace).last else { return fallbackName }
+
+        return String(last.split(separator: "@").last ?? last)
     }
 
     // A name no session has: "serenity", then "serenity-2".
@@ -119,7 +131,7 @@ extension CanvasView {
     // MARK: Connect
 
     private func connect(to target: ConnectTarget) {
-        if let known = knownRemote(host: target.host, port: target.port) {
+        if let known = knownRemote(target.address) {
             openSession(known.name)
             return
         }
@@ -127,34 +139,47 @@ extension CanvasView {
         askToken(target, previous: "")
     }
 
+    // ssh already decided who you are: nothing to ask.
     private func askToken(_ target: ConnectTarget, previous: String) {
+        guard case .ticket = target.address else {
+            dial(target, token: "")
+            return
+        }
         guard let window else { return }
 
-        ConnectPrompts.token(for: target.address, previous: previous, on: window) { [weak self] token in
+        ConnectPrompts.token(for: target.address.shown, previous: previous, on: window) { [weak self] token in
             self?.dial(target, token: token)
         }
     }
 
     // Off-main: a host that doesn't answer takes the connect timeout to say so.
     private func dial(_ target: ConnectTarget, token: String) {
-        let host = GCTRemoteHost(name: freeSessionName(target.name ?? target.host),
-                                 host: target.host, port: target.port, token: token)
-        window?.title = "\(dialingTitle) \(target.address)…"
+        var host = GCTRemoteHost(name: freeSessionName(target.name ?? defaultName(for: target.address)),
+                                 token: token)
+        switch target.address {
+        case .ticket(let ticket): host.ticket = ticket
+        case .ssh(let dest): host.ssh = dest
+        }
+        window?.title = "\(dialingTitle) \(target.address.shown)…"
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let conn = HostHub.dial(host)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, host] in
+            let outcome = Result { try HostHub.dial(host) }
             DispatchQueue.main.async { [weak self] in
-                self?.dialed(conn, host: host, target: target)
+                self?.dialed(outcome, host: host, target: target)
             }
         }
     }
 
-    private func dialed(_ conn: CanvasConn?, host: GCTRemoteHost, target: ConnectTarget) {
+    private func dialed(_ outcome: Result<CanvasConn, Error>, host: GCTRemoteHost, target: ConnectTarget) {
         refreshTitle()
-        guard let conn else {
+        let conn: CanvasConn
+        switch outcome {
+        case .success(let made):
+            conn = made
+        case .failure(let error):
             guard let window else { return }
 
-            ConnectPrompts.failed(address: target.address, on: window) { [weak self] in
+            ConnectPrompts.failed(address: target.address.shown, reason: "\(error)", on: window) { [weak self] in
                 self?.askToken(target, previous: host.token)
             }
             return
@@ -166,7 +191,7 @@ extension CanvasView {
             return
         }
 
-        Recents.remember(target.address)
+        Recents.remember(target.address.text)
         GCTConfig.sessionOnly.append(host)
         canvases[host.name] = SessionCanvas()
         showWhenAttached = host.name
@@ -219,8 +244,7 @@ extension CanvasView {
     // A session is keyed by its name, so a different name means letting go of
     // the live one and attaching again under the saved one.
     private func save(_ host: GCTRemoteHost, as picked: HostDetails) {
-        let entry = PeerHost(name: picked.name, host: host.host, port: host.port,
-                             token: host.token, proxy: picked.proxy)
+        let entry = PeerHost(name: picked.name, ticket: host.ticket, token: host.token, ssh: host.ssh)
         do {
             try PeerConfig.append(entry, color: picked.color)
         } catch {

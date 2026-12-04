@@ -24,9 +24,11 @@ final class CanvasView: NSView {
     // the raw window) and empty-space pan/zoom gestures hold still.
     private var isPaneZoomed: Bool { zoomSavedPane != nil }
 
-    // Real world frame: a zoomed pane's `frame` is the local fullscreen,
-    // placement and collision math must see the saved one.
+    // Real world frame: a zoomed pane's `frame` is the local fullscreen, a
+    // gliding one's is mid-flight; placement and collision math must see
+    // the saved one, or where it lands.
     func worldFrame(_ pane: PaneView) -> NSRect {
+        if let to = glide.target(of: pane.id) { return NSRectOverlap.to(to) }
         guard zoomSavedPane == pane.id, let saved = zoomSavedFrame else { return pane.frame }
         return saved
     }
@@ -173,6 +175,8 @@ final class CanvasView: NSView {
     let keyHold = KeyHold()
     var keyHUD: KeyHUD?
     let arrange = ArrangeState()
+    // Programmatic pane moves and resizes ease instead of popping.
+    let glide = PaneGlide()
     let remoteRetry = RemoteRetry()
     // The session on screen: "local" (this machine's gctd) or the
     // [host.<name>] whose gctd we attached to. Every attached session keeps
@@ -227,6 +231,18 @@ final class CanvasView: NSView {
         case control(id: PaneID, control: TitleControl)
     }
     private var drag = Drag.none
+
+    // The pointer has it: daemon rects wait for the release.
+    func isHeld(_ id: PaneID) -> Bool {
+        switch drag {
+        case .move(let p, _), .resize(let p, _, _):
+            return p == id
+        case .multiMove(let members, _, _), .groupMove(_, _, let members, _):
+            return members.contains(id)
+        default:
+            return false
+        }
+    }
     // Who owns the current trackpad scroll gesture, momentum tail
     // included. Decided on the first event of a gesture so inertia
     // follows the fingers' target, not wherever the cursor drifts to.
@@ -362,6 +378,8 @@ final class CanvasView: NSView {
         worldView.frame = bounds
         worldView.autoresizingMask = [.width, .height]
         hud.viewport = { [weak self] in self?.fitViewport ?? .zero }
+        setupMotion()
+        hud.floor = { [weak self] in self?.cells.floor ?? CellMetrics.fallback.floor }
         setupHud()
         fill.frame = bounds
         addSubview(fill, positioned: .below, relativeTo: worldView)
@@ -590,7 +608,8 @@ final class CanvasView: NSView {
 
     // Placement policy pushed to every daemon on connect and reload.
     func layoutPolicy() -> LayoutPolicy {
-        LayoutPolicy(gap: currentGap(), titleClearance: Double(PaneView.titleBarHeight))
+        LayoutPolicy(gap: currentGap(), titleClearance: Double(PaneView.titleBarHeight),
+                     cells: measuredCells)
     }
 
     // Air a snap must leave between facing edges. Panes only block each
@@ -747,10 +766,10 @@ final class CanvasView: NSView {
         guard let id = focusedID, let pane = panes[id] else { return }
         let others = snapTargetsForPane(moving: id)
         guard !others.isEmpty else { return }
-        let r = SnapEngine.snapMove(pane.frame, others: others,
+        let r = SnapEngine.snapMove(worldFrame(pane), others: others,
                                     radius: .greatestFiniteMagnitude,
                                     mode: snapMode, gap: snapGap())
-        guard r.rect != pane.frame else { return }
+        guard r.rect != worldFrame(pane) else { return }
         let clean = NSRectOverlap.to(gapResolve(
             NSRectOverlap.from(r.rect),
             obstacles: GroupLayout.moveObstacles(
@@ -761,11 +780,9 @@ final class CanvasView: NSView {
         // Gap resolve can push off the snapped line; guides only stay
         // when the landing is still on it.
         keepSnapGuides(x: r.guidesX, y: r.guidesY, on: clean)
-        pane.setRect(clean, notifySurface: false)
+        glidePanes([PaneRect(id: id, rect: NSRectOverlap.from(clean))])
         hub.movePane(MovePane(id: id, rect: pane.meta.rect,
                         allowOverlap: GCTConfig.current.allowWindowOverlap, gap: currentGap()))
-        refreshGroupViews()
-        refreshOcclusion()
     }
     // Whole-group/block drag: snap the BORDER UNION (post-resolve
     // member frames -> padded bounds, mirroring GroupGeometry) to
@@ -810,7 +827,7 @@ final class CanvasView: NSView {
             rect, west: zone.resizesW, east: zone.resizesE,
             south: zone.resizesS, north: zone.resizesN,
             others: others, radius: radius,
-            minSize: CGSize(width: 160, height: 120), mode: snapMode)
+            minSize: minPaneSize, mode: snapMode)
         showSnapGuides(x: r.guidesX, y: r.guidesY, near: r.rect)
         return (r.rect, r.guidesX, r.guidesY)
     }
@@ -906,8 +923,8 @@ final class CanvasView: NSView {
             for h in GCTConfig.current.remotes {
                 let edited = oldRemotes.contains {
                     $0.name == h.name
-                        && ($0.host != h.host || $0.port != h.port
-                            || $0.token != h.token || $0.proxy != h.proxy)
+                        && ($0.ticket != h.ticket || $0.ssh != h.ssh
+                            || $0.token != h.token)
                 }
                 guard edited else { continue }
                 removeOwnerPanes(owner: h.name)
@@ -992,7 +1009,7 @@ final class CanvasView: NSView {
     }
 
     // Free corner snapped to nearby edges (when snapping is on); press
-    // anchor fixed. Enforces the 160×120 minimum so the pill and the
+    // anchor fixed. Enforces minPaneSize so the pill and the
     // created pane agree.
     private func snappedCreateRect(anchor: CGPoint, free: CGPoint)
         -> (rect: NSRect, guideX: CGFloat?, guideY: CGFloat?) {
@@ -1011,21 +1028,22 @@ final class CanvasView: NSView {
         var rect = NSRect(
             x: min(anchor.x, corner.x), y: min(anchor.y, corner.y),
             width: abs(corner.x - anchor.x), height: abs(corner.y - anchor.y))
-        if rect.width < 160 {
-            rect.origin.x = corner.x >= anchor.x ? anchor.x : anchor.x - 160
-            rect.size.width = 160
+        let minW = minPaneSize.width, minH = minPaneSize.height
+        if rect.width < minW {
+            rect.origin.x = corner.x >= anchor.x ? anchor.x : anchor.x - minW
+            rect.size.width = minW
             if corner.x >= anchor.x, gx != nil,
-               abs(anchor.x + 160 - gx!) > 0.5 { gx = nil }
+               abs(anchor.x + minW - gx!) > 0.5 { gx = nil }
             if corner.x < anchor.x, gx != nil,
-               abs(anchor.x - 160 - gx!) > 0.5 { gx = nil }
+               abs(anchor.x - minW - gx!) > 0.5 { gx = nil }
         }
-        if rect.height < 120 {
-            rect.origin.y = corner.y >= anchor.y ? anchor.y : anchor.y - 120
-            rect.size.height = 120
+        if rect.height < minH {
+            rect.origin.y = corner.y >= anchor.y ? anchor.y : anchor.y - minH
+            rect.size.height = minH
             if corner.y >= anchor.y, gy != nil,
-               abs(anchor.y + 120 - gy!) > 0.5 { gy = nil }
+               abs(anchor.y + minH - gy!) > 0.5 { gy = nil }
             if corner.y < anchor.y, gy != nil,
-               abs(anchor.y - 120 - gy!) > 0.5 { gy = nil }
+               abs(anchor.y - minH - gy!) > 0.5 { gy = nil }
         }
         return (rect, gx, gy)
     }
@@ -1175,7 +1193,7 @@ final class CanvasView: NSView {
         let next = !pane.meta.floating
         var meta = pane.meta
         meta.floating = next
-        pane.update(meta: meta)
+        pane.update(meta: meta, frame: .keep)
         restackFloating()
         hub.setFloating(SetFloating(id: id, floating: next,
             allowOverlap: GCTConfig.current.allowWindowOverlap, gap: currentGap()))
@@ -1265,6 +1283,8 @@ final class CanvasView: NSView {
         pendingClickFocus = nil
         if hud.mouseDown(event, at: viewPoint(event)) == .taken { return }
 
+        // Drags start from where panes really are, not mid-glide.
+        glide.finish()
         let world = worldPoint(event)
         // Cables sit under the panes: a pane hit wins, then ties and cables.
         if topPane(at: world, grab: camera.screenToWorldDistance(5)) == nil,
@@ -1494,10 +1514,9 @@ final class CanvasView: NSView {
                 guard shoveClearsBlock(grown: grown, id: id,
                                         panes: check) else { return }
                 for (pid, r) in moves {
-                    guard let pane = panes[pid] else { continue }
-                    let frame = NSRectOverlap.to(r)
-                    guard frame != pane.frame else { continue }
-                    pane.setRect(frame, notifySurface: false)
+                    guard let pane = panes[pid], NSRectOverlap.to(r) != worldFrame(pane) else { continue }
+                    // Shoved, not held: it glides out of the way.
+                    glidePanes([PaneRect(id: pid, rect: r)])
                     hub.movePane(MovePane(
                         id: pid, rect: r,
                         allowOverlap: GCTConfig.current.allowWindowOverlap, gap: currentGap()))
@@ -1717,7 +1736,7 @@ final class CanvasView: NSView {
             guard let pane = panes[id] else { return }
             let world = worldPoint(event)
             var rect = rect0
-            let minW: CGFloat = 160, minH: CGFloat = 120
+            let minW = minPaneSize.width, minH = minPaneSize.height
             if zone.resizesW {
                 rect.origin.x = min(world.x, rect0.maxX - minW)
                 rect.size.width = rect0.maxX - rect.origin.x
@@ -2367,15 +2386,12 @@ final class CanvasView: NSView {
         var moves = Array(plan.moves)
         moves.append((pid, plan.rect))
         for (mid, r) in moves {
-            guard let pane = panes[mid] else { continue }
-            let frame = NSRectOverlap.to(r)
-            guard frame != pane.frame else { continue }
-            pane.setRect(frame, notifySurface: true)
+            guard let pane = panes[mid], NSRectOverlap.to(r) != worldFrame(pane) else { continue }
+            glidePanes([PaneRect(id: mid, rect: r)])
             hub.movePane(MovePane(
                 id: mid, rect: r,
                 allowOverlap: GCTConfig.current.allowWindowOverlap, gap: currentGap()))
         }
-        refreshOcclusion()
         return .planned
     }
 
@@ -2390,14 +2406,13 @@ final class CanvasView: NSView {
             allowOverlap: GCTConfig.current.allowWindowOverlap,
             floating: floatingPanes())
         let clean = NSRectOverlap.to(gapResolve(
-            NSRectOverlap.from(pane.frame), obstacles: obstacles))
-        guard clean != pane.frame else { return }
+            NSRectOverlap.from(worldFrame(pane)), obstacles: obstacles))
+        guard clean != worldFrame(pane) else { return }
 
-        pane.setRect(clean, notifySurface: false)
+        glidePanes([PaneRect(id: pid, rect: NSRectOverlap.from(clean))])
         hub.movePane(MovePane(
             id: pid, rect: pane.meta.rect,
             allowOverlap: GCTConfig.current.allowWindowOverlap, gap: currentGap()))
-        refreshGroupViews()
     }
     // "pane": prompt for a name, start a group with this pane (+ a
     // live same-host staged selection). The daemon admits each member
@@ -3165,8 +3180,7 @@ final class CanvasView: NSView {
 
     private func pasteIntoFocused() {
         guard let host = focusedHost else { return }
-        let text = NSPasteboard.general.string(forType: .string) ?? ""
-        host.paste(text)
+        pasteClipboard(into: host)
     }
 
     private func copyFromFocused() {
@@ -3461,6 +3475,8 @@ final class CanvasView: NSView {
         panes[meta.id] = pane
         zOrder.append(meta.id)
         worldView.addSubview(pane)
+        // Created or restored under the floor (gctd open size=120,30).
+        floorPane(meta.id)
         if cur !== viewedCanvas {
             pane.isHidden = true
             host.setOcclusion(false)
@@ -3488,7 +3504,14 @@ final class CanvasView: NSView {
     // the same cell metrics; keep the latest measurement.
     private func refreshCellMetrics(_ host: SurfaceHost) {
         guard let m = host.surfaceMetrics() else { return }
-        cellSize = CGSize(width: m.cellWidth, height: m.cellHeight)
+        let size = CGSize(width: m.cellWidth, height: m.cellHeight)
+        guard size != cellSize else { return }
+
+        // The daemon floors panes and the CLI sizes them by it.
+        cellSize = size
+        for owner in hub.owners() {
+            hub.setLayoutPolicy(layoutPolicy(), owner: owner)
+        }
     }
 
     // A grid-sized pane created on an empty canvas got a provisional
@@ -3512,6 +3535,43 @@ final class CanvasView: NSView {
         refreshOcclusion()
     }
 
+    // Cells plus the chrome around them, as the daemon and CLI see it.
+    // Nil until a surface exists to measure.
+    private var measuredCells: CellMetrics? {
+        guard let cell = cellSize else { return nil }
+
+        let bw = Double(GCTTheme.current.borderWidth)
+        return CellMetrics(cellW: cell.width, cellH: cell.height,
+                           chromeW: bw * 2, chromeH: Double(PaneView.titleBarHeight) + bw)
+    }
+
+    private var cells: CellMetrics { measuredCells ?? .fallback }
+
+    // Smallest pane, however it got its size: drawn, dragged, keyed, or
+    // asked for (gctd open/move, lua, restore). Agents pass size=120,30
+    // meaning cols,rows and got 120x30pt: all titlebar, zero rows.
+    private var minPaneSize: NSSize {
+        let f = cells.floor
+        return NSSize(width: f.w, height: f.h)
+    }
+
+    // Grows a pane the daemon reports below minPaneSize and persists it.
+    // The canvas floors it, not the daemon: only here are cells known.
+    // HUDs never land in `panes`, so they keep their small screen size.
+    func floorPane(_ id: PaneID) {
+        guard let pane = panes[id] else { return }
+
+        let floor = minPaneSize
+        let f = worldFrame(pane)
+        guard f.width < floor.width || f.height < floor.height else { return }
+
+        let to = Rect(x: f.minX, y: f.minY,
+                      w: max(f.width, floor.width), h: max(f.height, floor.height))
+        glidePanes([PaneRect(id: id, rect: to)])
+        hub.movePane(MovePane(id: id, rect: to,
+                              allowOverlap: GCTConfig.current.allowWindowOverlap, gap: currentGap()))
+    }
+
     // Loaded layouts can overlap (saved while overlap was allowed): push
     // each pane out of the ones before it, oldest first, and persist the
     // corrections. Group bounds always block non-members (even when
@@ -3524,7 +3584,7 @@ final class CanvasView: NSView {
         let floating = floatingPanes()
         for id in zOrder {
             guard let pane = panes[id] else { continue }
-            var rect = pane.frame
+            var rect = worldFrame(pane)
             // Floating panes stay where the daemon persisted them.
             if floating.contains(id) { settled.append((id, rect)); continue }
             // Fresh bounds every pane: earlier placements shift them.
@@ -3547,11 +3607,9 @@ final class CanvasView: NSView {
                                        obstacles: obstacles)
                 rect = NSRectOverlap.to(clean)
                 if rect != before {
-                    pane.setRect(rect, notifySurface: false)
+                    glidePanes([PaneRect(id: id, rect: clean)])
                     hub.movePane(MovePane(
-                        id: id,
-                        rect: Rect(x: rect.minX, y: rect.minY,
-                                   w: rect.width, h: rect.height),
+                        id: id, rect: clean,
                         allowOverlap: GCTConfig.current.allowWindowOverlap, gap: currentGap()))
                 }
             }
@@ -3566,13 +3624,14 @@ final class CanvasView: NSView {
     // focused pane by one step (cell when measurable, else
     // resize-step-points), opposite edge anchored. Grow shoves blockers
     // out of the way along that axis (chained) when overlap is
-    // disallowed; shrink never moves others. Minimum 160x120, same as
+    // disallowed; shrink never moves others. Minimum minPaneSize, same as
     // mouse resize. Persists every touched pane via movePane; the
     // focused pane's PTY reflows via setRect(notifySurface:).
     func resizeFocused(edge: GCTNewWindowDirection, grow: Bool) {
         guard let id = focusedID, let pane = panes[id] else { return }
         let cfg = GCTConfig.current
-        let f = pane.frame
+        // Key repeat lands mid-glide: step from where it's headed.
+        let f = worldFrame(pane)
         let step: CGFloat = {
             if let cell = cellSize, cell.width > 0, cell.height > 0 {
                 let base = edge == .left || edge == .right
@@ -3581,7 +3640,7 @@ final class CanvasView: NSView {
             }
             return cfg.resizeStepPoints
         }()
-        let minW: CGFloat = 160, minH: CGFloat = 120
+        let minW = minPaneSize.width, minH = minPaneSize.height
         var rect = f
         switch (edge, grow) {
         case (.right, true): rect.size.width = f.width + step
@@ -3644,17 +3703,15 @@ final class CanvasView: NSView {
                 }
                 let ok = shoveForeignForMember(
                     id: id, memberOf: memberOf,
-                    candidate: NSRectOverlap.from(rect), from: pane.frame,
+                    candidate: NSRectOverlap.from(rect), from: f,
                     axis: ax)
                 guard ok else { return }
             }
         }
-        pane.setRect(rect, notifySurface: true)
-        hub.movePane(MovePane(id: id, rect: Rect(
-            x: rect.minX, y: rect.minY, w: rect.width, h: rect.height),
+        let to = NSRectOverlap.from(rect)
+        glidePanes([PaneRect(id: id, rect: to)])
+        hub.movePane(MovePane(id: id, rect: to,
             allowOverlap: GCTConfig.current.allowWindowOverlap, gap: currentGap()))
-        refreshGroupViews()
-        refreshOcclusion()
         followResize(id)
     }
 
@@ -3684,15 +3741,12 @@ final class CanvasView: NSView {
             allowOverlap: GCTConfig.current.allowWindowOverlap,
             floating: floatingPanes(), gap: currentGap())
         for (pid, r) in moves {
-            guard let pane = panes[pid], pane.id != moving else { continue }
-            let frame = NSRectOverlap.to(r)
-            guard frame != pane.frame else { continue }
-            pane.setRect(frame, notifySurface: false)
+            guard let pane = panes[pid], pane.id != moving,
+                  NSRectOverlap.to(r) != worldFrame(pane) else { continue }
+            glidePanes([PaneRect(id: pid, rect: r)])
             hub.movePane(MovePane(id: pid, rect: r,
                     allowOverlap: GCTConfig.current.allowWindowOverlap, gap: currentGap()))
         }
-        refreshGroupViews()
-        refreshOcclusion()
     }
 
     // MARK: Camera actions
@@ -3776,7 +3830,8 @@ final class CanvasView: NSView {
     // center up so the pane never hides under it.
     func centerOnPane(_ id: PaneID) {
         guard let pane = panes[id] else { return }
-        let r = pane.frame
+        // Where it lands: the camera meets a gliding pane there.
+        let r = landingFrame(pane)
         let target = fitRect(for: CGSize(width: r.width * camera.scale,
                                          height: r.height * camera.scale))
         animateCamera(to: Camera(
@@ -3787,7 +3842,8 @@ final class CanvasView: NSView {
 
     func zoomToPane(_ id: PaneID, margin: CGFloat = CanvasView.fitMargin) {
         guard let pane = panes[id] else { return }
-        let r = pane.frame
+        // Where it lands: the camera meets a gliding pane there.
+        let r = landingFrame(pane)
         let target = fitRect(for: CGSize(width: r.width * camera.scale,
                                          height: r.height * camera.scale))
         let fit = max(min(margin * target.width / r.width,

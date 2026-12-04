@@ -1,7 +1,8 @@
 # Grand Central Terminal — build, sign, install.
 #
-#   make build      libghostty (if stale) + swift release + app bundle +
-#                   staged support copy (daemon, helper)
+#   make build      libghostty (if stale) + gctnet + swift release + app
+#                   bundle + staged support copy (daemon, helper)
+#   make net        gctnet only (net/, Rust) -> lib/libgctnet.a
 #   make notarize   build + sign + submit + staple (needs Apple creds)
 #   make install    everything above + /Applications +
 #                   /usr/local/bin/gctd symlink + agent skill + hooks
@@ -28,9 +29,13 @@ SIGN_IDENTITY ?= Developer ID Application: Tanishq Dubey (P3FJ87836G)
 NOTARY_PROFILE ?= gct
 LIBGHOSTTY_A := vendor/ghostty/macos/build/ReleaseLocal/libghostty-internal.a
 
-.PHONY: build sign notarize install uninstall clean
+.PHONY: build net sign notarize install uninstall clean
 
-build:
+# cargo is incremental: a no-op when net/ hasn't moved.
+net:
+	scripts/build-net.sh
+
+build: net
 	@if [ ! -f "$(LIBGHOSTTY_A)" ] || [ -n "$$(find patches vendor/ghostty/include/ghostty.h -newer "$(LIBGHOSTTY_A)" 2>/dev/null | head -1)" ]; then \
 		echo "== building libghostty =="; \
 		(cd vendor/ghostty && PATH="$$(dirname "$(ZIG)"):$$PATH" \
@@ -117,5 +122,6 @@ uninstall:
 
 clean:
 	rm -rf "$(BUILD_DIR)" .build
-	rm -f lib/libghostty.a Sources/CGhostty/ghostty.h
+	rm -f lib/libghostty.a lib/libgctnet.a Sources/CGhostty/ghostty.h
+	rm -rf net/target
 	@echo "clean (vendor/ and user state kept)"

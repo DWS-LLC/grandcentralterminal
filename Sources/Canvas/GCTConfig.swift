@@ -523,8 +523,8 @@ struct GCTConfig {
     var statusbarOpacity: CGFloat = 1
     var doom = GCTDoom()
     // Remote daemons: one [host.<name>] table each (name = canvas label).
-    // host = TCP address, port defaults to 7420, token must match the
-    // daemon's --token/GCT_TOKEN, color tints that host's window chrome.
+    // ticket = that daemon's `gctd ticket` (or ssh = a destination), token
+    // must match its `gctd token`, color tints that host's window chrome.
     var remotes: [GCTRemoteHost] = []
 
     // GCT_CONFIG_DIR swaps the whole config dir (config.toml + statusbar/)
@@ -787,10 +787,13 @@ struct GCTConfig {
             }
         }
         cfg.keybinds = binds
-        // Remote daemons: every [host.<name>] table with a host key.
+        // Remote daemons: every [host.<name>] table with a ticket or ssh key.
+        for name in PeerConfig.legacyHosts(in: t) {
+            NSLog("[gct] [host.\(name)] has host/port (plain TCP is gone): give it ticket = or ssh =; skipped")
+        }
         cfg.remotes = PeerConfig.hosts(in: t).map { h in
-            GCTRemoteHost(name: h.name, host: h.host, port: h.port,
-                          token: h.token, proxy: h.proxy,
+            GCTRemoteHost(name: h.name, ticket: h.ticket,
+                          token: h.token, ssh: h.ssh,
                           color: modeColor(t["host." + h.name] ?? [:], "color"))
         }
         return cfg
@@ -1236,32 +1239,37 @@ struct GCTConfig {
     reload-config = "cmd+shift+r"
 
     # Remote daemons: one [host.<name>] table per daemon host.
-    # name = canvas label + window color key; host = TCP address
-    # (ssh-tunnel endpoint works); port defaults to 7420; token must
-    # match the daemon's --token/GCT_TOKEN; color tints that host's
+    # name = canvas label + window color key; ticket = what `gctd ticket`
+    # prints on that machine (post-quantum QUIC, punches through NAT);
+    # token must match its `gctd token`; color tints that host's
     # windows (hex like "#f59e0b", "default" = auto from the palette;
     # color-dark / color-light override per mode).
     # Right-click empty canvas for "New remote pane" per host.
     # Reload-config reconnects when these change.
-    # proxy = ssh jump host (user@bastion or an ~/.ssh/config alias); the
-    # canvas runs `ssh -W host:port proxy`, key auth only (no prompts).
+    # ssh = a destination instead of a ticket ("me@box", an ~/.ssh/config
+    # alias, "-J bastion box"): no open port there, the canvas runs
+    # `ssh <dest> gctd bridge`, key auth only (no prompts).
     # [host.enterprise]
-    # host = "127.0.0.1"
-    # port = 17421
+    # ticket = "gct1…"
     # token = "s3cret"
-    # proxy = "me@bastion.example.com"
     # color = "#f59e0b"
+    # [host.serenity]
+    # ssh = "me@serenity"
     """
 }
 
 // One remote daemon host from config.
 struct GCTRemoteHost: Equatable {
     var name: String       // [host.<name>] label (also the fallback color key)
-    var host: String       // TCP address (hostname/IP, ssh-tunnel endpoint ok)
-    var port: UInt16 = GCTDefaultPort
+    var ticket: String = "" // "gct1…" from `gctd ticket` on that machine
     var token: String = ""
-    var proxy: String = "" // ssh jump host ("user@bastion" or ~/.ssh/config alias); "" = direct
+    var ssh: String = ""   // ssh destination when there's no ticket ("user@box", "-J bastion box")
     var color = GCTModeColor() // hex like "#f59e0b"; unset = auto from palette
+
+    var peer: PeerHost { PeerHost(name: name, ticket: ticket, token: token, ssh: ssh) }
+    var address: RemoteAddress? { peer.address }
+    // For logs and titles: "gct1abcdef…4f2a1c", "ssh user@box".
+    var shown: String { address?.shown ?? name }
 }
  // MARK: - Appearance + resolved theme
 

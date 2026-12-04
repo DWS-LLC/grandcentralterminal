@@ -4,3 +4,4 @@ lib/
 build/
 Sources/CGhostty/ghostty.h
 __pycache__/
+net/target/

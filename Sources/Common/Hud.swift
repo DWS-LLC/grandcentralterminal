@@ -54,9 +54,10 @@ public struct HudPlacement: Codable, Sendable, Equatable {
 
     // Where it sits in `viewport`, kept fully on screen: a window that
     // shrank below the HUD squeezes it instead of losing it off an edge.
-    public func resolve(in viewport: Rect) -> Rect {
-        let width = min(max(w, Self.minW), max(viewport.w, Self.minW))
-        let height = min(max(h, Self.minH), max(viewport.h, Self.minH))
+    // `floor` is the smallest pane (CellMetrics.floor), HUDs included.
+    public func resolve(in viewport: Rect, floor: Extent = Extent(w: minW, h: minH)) -> Rect {
+        let width = min(max(w, floor.w), max(viewport.w, floor.w))
+        let height = min(max(h, floor.h), max(viewport.h, floor.h))
         let x = corner.isLeft ? dx : viewport.w - dx - width
         let y = corner.isTop ? viewport.h - dy - height : dy
 

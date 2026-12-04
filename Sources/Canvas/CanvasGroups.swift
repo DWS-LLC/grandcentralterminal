@@ -337,15 +337,11 @@ extension CanvasView {
             return false
         }
         for (pid, r) in moves {
-            guard let pane = panes[pid] else { continue }
-            let frame = NSRectOverlap.to(r)
-            guard frame != pane.frame else { continue }
-            pane.setRect(frame, notifySurface: false)
+            guard let pane = panes[pid], NSRectOverlap.to(r) != worldFrame(pane) else { continue }
+            glidePanes([PaneRect(id: pid, rect: r)])
             hub.movePane(MovePane(id: pid, rect: r,
                             allowOverlap: GCTConfig.current.allowWindowOverlap, gap: Double(GCTConfig.current.windowGap)))
         }
-        refreshGroupViews()
-        refreshOcclusion()
         return true
     }
 

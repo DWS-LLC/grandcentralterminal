@@ -1,6 +1,6 @@
 // One outbound link from this daemon to a peer gctd ([host.<name>]).
 //
-//   canvas ─► local gctd ─► RemotePane ─► PeerLink ──tcp──► peer gctd ─► guest pty
+//   canvas ─► local gctd ─► RemotePane ─► PeerLink ──gctnet/ssh──► peer gctd ─► guest pty
 //   canvas ◄─ local ring ◄─ peerOutput ◄──────────────────────┘
 //
 // The link is a plain gctd client that says who it is (Hello.owner), so the
@@ -38,17 +38,20 @@ protocol PeerLinkDelegate: AnyObject {
 }
 
 typealias PeerCreated = (Result<PaneMeta, PeerError>) -> Void
+typealias PeerFileDone = (FileReply) -> Void
 
 final class PeerLink: @unchecked Sendable {
     let host: PeerHost
     weak var delegate: PeerLinkDelegate?
 
     private let ownerID: String
+    private let net: NetNode?
     private let lock = NSLock()  // guards conn, linkUp, pending
     private var conn: Conn?
     private var linkUp = false
     private var claimed = false  // creates wait for the claim: the host reaps guests it lists as unclaimed
     private var pending = [(reqID: String, done: PeerCreated)]()
+    private var fileWaits = [String: PeerFileDone]()  // by reqID; under `lock` too
 
     // Run-loop control, under its own condition so a nap can be cut short.
     private let wake = NSCondition()
@@ -63,10 +66,12 @@ final class PeerLink: @unchecked Sendable {
     private static let maxRetry: TimeInterval = 60
     private static let handshakeTimeout = 10
     private static let createTimeout: TimeInterval = 15
+    private static let fileTimeout: TimeInterval = 60
 
-    init(host: PeerHost, ownerID: String) {
+    init(host: PeerHost, ownerID: String, net: NetNode?) {
         self.host = host
         self.ownerID = ownerID
+        self.net = net
         self.outbox = DispatchQueue(label: "gctd.peer.\(host.name)")
     }
 
@@ -134,6 +139,37 @@ final class PeerLink: @unchecked Sendable {
         send(.closePane, PaneRef(id: id))
     }
 
+    // A file to or from a guest's machine. `done` runs once: the reply, the
+    // link dropping, or the timeout, whichever is first.
+    func file(_ req: PaneFile, done: @escaping PeerFileDone) {
+        let reqID = req.reqID
+
+        lock.lock()
+        guard linkUp else {
+            lock.unlock()
+            done(FileReply(reqID: reqID, error: PeerError.offline.description))
+            return
+        }
+        fileWaits[reqID] = done
+        lock.unlock()
+
+        send(.paneFile, req)
+        DispatchQueue.global().asyncAfter(deadline: .now() + Self.fileTimeout) { [weak self] in
+            self?.settle(FileReply(reqID: reqID, error: PeerError.timeout.description))
+        }
+    }
+
+    // Off the read thread: the callback writes to a UI client.
+    private func settle(_ reply: FileReply) {
+        lock.lock()
+        let done = fileWaits.removeValue(forKey: reply.reqID)
+        lock.unlock()
+
+        guard let done else { return }
+
+        DispatchQueue.global().async { done(reply) }
+    }
+
     func claim(_ ids: [PaneID]) {
         send(.claimGuests, GuestClaim(ids: ids))
 
@@ -199,14 +235,16 @@ final class PeerLink: @unchecked Sendable {
     // Connect, say hello as a peer, and wait for the welcome. Nil on any
     // failure (down, bad token, speaks too old a protocol).
     private func dial() -> (Conn, Welcome)? {
-        let fd = host.proxy.isEmpty
-            ? connectTCP(host: host.host, port: host.port)
-            : connectSSHProxy(proxy: host.proxy, host: host.host, port: host.port)
-        guard fd >= 0 else { return nil }
+        let fd: Int32
+        do {
+            fd = try RemoteLink.connect(host, net: net)
+        } catch {
+            log("peer \(host.name): \(error)")
+            return nil
+        }
 
         let c = Conn(fd: fd)
-        _ = c.send(tag: .hello, json: Hello(token: host.token.isEmpty ? nil : host.token,
-                                            owner: ownerID))
+        _ = c.send(tag: .hello, json: Hello(owner: ownerID))
         // A port that accepts but never answers must not park this thread.
         c.setReadTimeout(Self.handshakeTimeout)
         var first = c.readFrame()
@@ -244,11 +282,16 @@ final class PeerLink: @unchecked Sendable {
         claimed = false
         let dropped = pending
         pending.removeAll()
+        let unanswered = fileWaits
+        fileWaits.removeAll()
         lock.unlock()
 
         c.close()
         for p in dropped {
             p.done(.failure(.offline))
+        }
+        for (reqID, done) in unanswered {
+            done(FileReply(reqID: reqID, error: PeerError.offline.description))
         }
         log("peer \(host.name) down")
         delegate?.peerDown(self)
@@ -262,6 +305,9 @@ final class PeerLink: @unchecked Sendable {
             if !resolve(reqID, .success(m.meta)) {
                 close(m.meta.id)
             }
+        case .fileReply:
+            guard let r: FileReply = frame.decode() else { return }
+            settle(r)
         case .errorReply:
             guard let e: ErrorReply = frame.decode(), let reqID = e.reqID else { return }
             resolve(reqID, .failure(.rejected(e.message)))

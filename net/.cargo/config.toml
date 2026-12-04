@@ -1,0 +1,3 @@
+# The Swift side targets macOS 14 (Package.swift); C deps built by cc must too.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "14.0"
