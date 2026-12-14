@@ -73,10 +73,17 @@ struct ArrangeUndo {
     var after: [PaneRect]
 }
 
+struct WorkspaceDecision {
+    var focus: PaneID
+    var members: Set<PaneID>
+    var detail: String
+}
+
 // Per-canvas memory: last choices, undo stack, and the focus/output
 // clocks the Last Focused / Activity keys sort on.
 final class ArrangeState {
     private static let undoDepth = 10
+    private static let focusTrailDepth = 32
     // Output within this long of a keystroke is echo, not work.
     private static let echoWindow: CFAbsoluteTime = 0.3
     // Coarser than any human-visible difference; spares the hot path.
@@ -85,16 +92,38 @@ final class ArrangeState {
     var mode: ArrangeMode = .relation
     var key: ArrangeKey = .name
     var shape: ArrangeShape = .rows
+    var lastWorkspaceDecision: WorkspaceDecision?
     private(set) var undo = [ArrangeUndo]()
 
     private var focusClock: UInt64 = 0
     private var focusStamp = [PaneID: UInt64]()
+    private(set) var workspaceFocusTrail = [PaneID]()
     private var lastOutput = [PaneID: CFAbsoluteTime]()
+    private var compacted = [(members: Set<PaneID>, viewport: ArrangeSize, manual: Set<Int>, frames: [Rect])]()
+    private(set) var inferredWorkspaces = [Set<PaneID>]()
+    private var openedAt = [PaneID: CFAbsoluteTime]()
     private var lastInput = [PaneID: CFAbsoluteTime]()
 
-    func noteFocus(_ id: PaneID) {
+    func noteFocus(_ id: PaneID, deliberate: Bool) {
         focusClock += 1
         focusStamp[id] = focusClock
+        if deliberate, workspaceFocusTrail.last != id {
+            workspaceFocusTrail.append(id)
+            if workspaceFocusTrail.count > Self.focusTrailDepth { workspaceFocusTrail.removeFirst() }
+        }
+    }
+
+    func noteOpen(_ id: PaneID) { openedAt[id] = CFAbsoluteTimeGetCurrent() }
+
+    func workspaceActivity(_ id: PaneID, now: CFAbsoluteTime) -> (input: Double?, opened: Double?) {
+        let input = lastInput[id].flatMap { now - $0 <= 300 ? $0 : nil }
+        return (input, openedAt[id])
+    }
+
+    func rememberWorkspace(_ members: Set<PaneID>) {
+        inferredWorkspaces.removeAll { !$0.isDisjoint(with: members) }
+        inferredWorkspaces.append(members)
+        if inferredWorkspaces.count > Self.undoDepth { inferredWorkspaces.removeFirst() }
     }
 
     func noteInput(_ id: PaneID) {
@@ -113,6 +142,20 @@ final class ArrangeState {
         focusStamp.removeValue(forKey: id)
         lastOutput.removeValue(forKey: id)
         lastInput.removeValue(forKey: id)
+        openedAt.removeValue(forKey: id)
+        for i in inferredWorkspaces.indices { inferredWorkspaces[i].remove(id) }
+        inferredWorkspaces.removeAll { $0.count < 2 }
+        compacted.removeAll { $0.members.contains(id) }
+    }
+
+    func compactedFrames(for members: Set<PaneID>, viewport: ArrangeSize, manual: Set<Int>) -> [Rect]? {
+        compacted.first { $0.members == members && $0.viewport == viewport && $0.manual == manual }?.frames
+    }
+
+    func noteCompaction(_ frames: [Rect], for members: Set<PaneID>, viewport: ArrangeSize, manual: Set<Int>) {
+        compacted.removeAll { $0.members == members }
+        compacted.append((members, viewport, manual, frames))
+        if compacted.count > Self.undoDepth { compacted.removeFirst() }
     }
 
     func focusRank(_ id: PaneID) -> Double { Double(focusStamp[id] ?? 0) }
@@ -154,11 +197,7 @@ extension CanvasView {
 
         let ordered = sortedUnits(units, by: arrange.key)
         let moves = solveArrange(ordered, scope: resolved, rects: rects)
-        guard !moves.isEmpty else { return true }
-
-        let before = moves.compactMap { m in rects[m.id].map { PaneRect(id: m.id, rect: $0) } }
-        arrange.pushUndo(ArrangeUndo(before: before, after: moves))
-        placePanes(moves)
+        commitArrange(moves, from: rects)
         return true
     }
 
@@ -405,6 +444,156 @@ extension CanvasView {
         return out
     }
 
+    // MARK: Compact Workspace
+
+    static let compactWorkspaceTitle = "Compact Workspace"
+
+    func canCompactWorkspace() -> Bool {
+        zoomSavedPane == nil && hud.focusedID == nil && focusedID != nil && panes.count > 1
+    }
+
+    func compactWorkspace() {
+        guard let scope = focusedWorkspace() else { NSSound.beep(); return }
+        let (focus, group, members, _) = scope
+        var placement = "No other panes qualified for this workspace."
+        defer {
+            arrange.lastWorkspaceDecision = workspaceDecision(scope, placement: placement)
+        }
+        guard members.count > 1 else { NSSound.beep(); return }
+        if group == nil { arrange.rememberWorkspace(members) }
+        let rects = paneRects()
+        let units = members.sorted { $0.description < $1.description }.compactMap { id in
+            rects[id].map { ArrangeUnit(panes: [id], group: nil, frame: $0) }
+        }
+        guard let anchor = units.firstIndex(where: { $0.panes[0] == focus }) else { return }
+        let parents = unitParents(units)
+        // Prefer the first root in explicit group order, otherwise a root
+        // in stable ID order. Neither focus nor dragging elects a new lead.
+        let lead = group.flatMap { groupMetas[$0] }?.members.lazy.compactMap { id in
+            units.firstIndex { $0.panes[0] == id }
+        }.first { parents[$0] == nil } ?? parents.firstIndex { $0 == nil } ?? units.startIndex
+        let size = fitViewport.size
+        let viewport = ArrangeSize(w: size.width, h: size.height)
+        let manual = Set(units.indices.filter { panes[units[$0].panes[0]]?.meta.manuallyPlaced == true })
+        let previous = arrange.compactedFrames(for: members, viewport: viewport, manual: manual)
+        guard let packed = WorkspaceLayout.place(
+            units.map(\.frame), anchor: anchor, lead: lead, parents: parents,
+            obstacles: staying(moving: members, rects: rects), grouped: group != nil,
+            viewport: viewport, gap: Double(GCTConfig.current.windowGap), previous: previous, manual: manual) else {
+            placement = "No collision-free arrangement was found with the fixed panes."
+            NSSound.beep(); return
+        }
+        let moves = fanOut(units, packed, rects: rects)
+        placement = moves.isEmpty ? "No panes moved." : "Moved \(moves.count) of \(members.count) panes."
+        if !moves.isEmpty || previous == nil {
+            arrange.noteCompaction(packed, for: members, viewport: viewport, manual: manual)
+        }
+        commitArrange(moves, from: rects)
+    }
+
+    private typealias WorkspaceSelection = (focus: PaneID, group: GroupID?, members: Set<PaneID>,
+                                             explanation: WorkspaceScope.Explanation?)
+
+    private func focusedWorkspace() -> WorkspaceSelection? {
+        guard zoomSavedPane == nil, hud.focusedID == nil,
+              let focus = focusedID, panes[focus] != nil else { return nil }
+        if let group = groupOf(focus), let meta = groupMetas[group] {
+            return (focus, group, Set(meta.members.filter { panes[$0] != nil }), nil)
+        }
+        guard panes[focus]?.meta.floating == false else { return nil }
+        let grouped = Set(groupMetas.values.flatMap(\.members))
+        let now = CFAbsoluteTimeGetCurrent()
+        var meta = [PaneID: PaneMeta]()
+        var signals = [PaneID: WorkspaceScope.Signals]()
+        for (id, pane) in panes {
+            var value = pane.meta
+            value.rect = NSRectOverlap.from(worldFrame(pane))
+            meta[id] = value
+            guard !value.floating, !grouped.contains(id) else { continue }
+            let activity = arrange.workspaceActivity(id, now: now)
+            let task = programStatus.workspaceTitle(for: id)
+            signals[id] = .init(task: task, resources: pane.host?.workspaceResources() ?? [],
+                                lastInput: activity.input, manuallyPlaced: value.manuallyPlaced,
+                                openedAt: activity.opened)
+        }
+        let explanation = WorkspaceScope.explain(from: focus, panes: meta, excluding: grouped,
+                                                 focusTrail: arrange.workspaceFocusTrail, signals: signals,
+                                                 previous: arrange.inferredWorkspaces)
+        return (focus, nil, explanation.members, explanation)
+    }
+
+    func explainWorkspace() {
+        guard let window, window.attachedSheet == nil, let focus = focusedID else { return }
+        let last = arrange.lastWorkspaceDecision
+        let decision: WorkspaceDecision
+        let when: String
+        if let last, last.focus == focus || last.members.contains(focus) {
+            decision = last
+            when = "Last compaction"
+        } else if let scope = focusedWorkspace() {
+            decision = workspaceDecision(scope, placement: "Preview only. No panes moved.")
+            when = "Current inference"
+        } else {
+            NSSound.beep(); return
+        }
+
+        let alert = NSAlert()
+        alert.messageText = "Explain Workspace"
+        alert.informativeText = "\(when) · \(panes[decision.focus]?.displayName ?? "Closed pane")"
+        alert.addButton(withTitle: "Done")
+        alert.addButton(withTitle: "Copy Report")
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 540, height: 320))
+        scroll.borderType = .bezelBorder
+        scroll.hasVerticalScroller = true
+        let text = NSTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+        text.isEditable = false
+        text.isSelectable = true
+        text.isVerticallyResizable = true
+        text.autoresizingMask = [.width]
+        text.textContainer?.widthTracksTextView = true
+        text.textContainerInset = NSSize(width: 10, height: 8)
+        text.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        text.string = decision.detail
+        scroll.documentView = text
+        alert.accessoryView = scroll
+        alert.beginSheetModal(for: window) { response in
+            guard response == .alertSecondButtonReturn else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(decision.detail, forType: .string)
+        }
+    }
+
+    private func workspaceDecision(_ scope: WorkspaceSelection, placement: String) -> WorkspaceDecision {
+        let (focus, group, members, explanation) = scope
+        func name(_ id: PaneID) -> String { panes[id]?.displayName ?? id.description }
+        func ordered<S: Sequence>(_ ids: S) -> [PaneID] where S.Element == PaneID {
+            ids.sorted { (name($0), $0.description) < (name($1), $1.description) }
+        }
+        let source = group.map { "Explicit group: \(groupMetas[$0]?.name ?? "Untitled"). Inference was not used." }
+            ?? "Inferred workspace. Proximity only adds one ranking point to an eligible link. A deliberately parked, distant pane can veto a weak link."
+        var lines = [source, placement, "", "IN WORKSPACE"]
+        for id in ordered(members) {
+            let notes = [id == focus ? "focused" : nil,
+                         panes[id]?.meta.manuallyPlaced == true ? "position kept" : nil].compactMap { $0 }
+            lines.append(notes.isEmpty ? "• \(name(id))" : "• \(name(id)) (\(notes.joined(separator: ", ")))")
+        }
+        if let links = explanation?.links, !links.isEmpty {
+            lines += ["", "ACCEPTED LINKS"]
+            for link in links {
+                lines.append("• \(name(link.a)) ↔ \(name(link.b)): \(link.signals.joined(separator: ", "))")
+            }
+        }
+        let others = ordered(panes.keys.filter { !members.contains($0) })
+        if !others.isEmpty {
+            lines += ["", "OUTSIDE WORKSPACE"]
+            for id in others {
+                let why = explanation?.excluded[id] ?? (group != nil ? "not in the explicit group" : "no qualifying link")
+                lines.append("• \(name(id)): \(why)")
+            }
+        }
+        return WorkspaceDecision(focus: focus, members: members, detail: lines.joined(separator: "\n"))
+    }
+
     // MARK: Relax
 
     // A left-to-right tree of the cables instead of a pack: a pane sits right
@@ -421,11 +610,7 @@ extension CanvasView {
         guard units.count >= 2 else { NSSound.beep(); return false }
 
         let moves = solveRelax(units, scope: resolved, rects: rects)
-        guard !moves.isEmpty else { return true }
-
-        let before = moves.compactMap { m in rects[m.id].map { PaneRect(id: m.id, rect: $0) } }
-        arrange.pushUndo(ArrangeUndo(before: before, after: moves))
-        placePanes(moves)
+        commitArrange(moves, from: rects)
         return true
     }
 
@@ -475,6 +660,13 @@ extension CanvasView {
     }
 
     // MARK: Place
+
+    private func commitArrange(_ moves: [PaneRect], from rects: [PaneID: Rect]) {
+        guard !moves.isEmpty else { return }
+        let before = moves.compactMap { m in rects[m.id].map { PaneRect(id: m.id, rect: $0) } }
+        arrange.pushUndo(ArrangeUndo(before: before, after: moves))
+        placePanes(moves)
+    }
 
     // Glides there; the daemon hears it now, so its echoes match.
     private func placePanes(_ moves: [PaneRect]) {

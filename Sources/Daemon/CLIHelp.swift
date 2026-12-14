@@ -11,6 +11,7 @@ struct CommandHelp {
 }
 
 private let paneRef = "<pane> is a uuid (or pane:<uuid>), a unique id prefix or suffix (4+ chars), an exact name, or self."
+let moveUsage = "move <pane> rect=x,y,w,h [manual=true|false]"
 
 let commandHelp: [CommandHelp] = [
     CommandHelp(name: "stop", synopsis: "stop",
@@ -52,8 +53,8 @@ let commandHelp: [CommandHelp] = [
                 summary: "tie the cables from <parent> to each <child> into one bundle; prints the tie id"),
     CommandHelp(name: "untie", synopsis: "untie <tie>",
                 summary: "remove a tie"),
-    CommandHelp(name: "move", synopsis: "move <pane> rect=x,y,w,h",
-                summary: "place a pane (overlap rules still apply)"),
+    CommandHelp(name: "move", synopsis: moveUsage,
+                summary: "place a pane; manual=true keeps its position during workspace compaction"),
     CommandHelp(name: "hud", synopsis: "hud <pane> on|off [corner=top-left] [size=w,h] [dx=..] [dy=..]",
                 summary: "dock a pane to the screen (a HUD), or send it back to the canvas",
                 notes: """

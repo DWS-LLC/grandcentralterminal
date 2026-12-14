@@ -62,6 +62,7 @@ extension CanvasView: CanvasConnDelegate {
             // (unless nothing is focused yet).
             let mine = takeOwnPaneAsk(owner: owner)
             makePaneView(m, focus: mine || focusedID == nil ? .focus : .keep)
+            arrange.noteOpen(m.id)
             guard mine, GCTConfig.current.moveFocusOnNewWindow,
                   cur === viewedCanvas else { return }
             followFocus(m.id)

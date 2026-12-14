@@ -406,6 +406,14 @@ final class Server {
             guard let req: MovePane = frame.decode() else { return }
             lock.lock()
             guard let pane = panes[req.id], pane.meta.hud == nil else { lock.unlock(); return }
+            if req.rect == pane.meta.rect, let manual = req.manualPlacement {
+                pane.meta.manuallyPlaced = manual
+                let meta = pane.meta
+                scheduleSaveLocked()
+                lock.unlock()
+                broadcast(tag: .paneMeta, json: meta)
+                return
+            }
             // Arbiter: resolve against the TRUE store before broadcast,
             // so the stream itself is overlap-free (clients apply as-is).
             // Policy comes from the client (allowOverlap flag); default
@@ -443,6 +451,7 @@ final class Server {
                     ? rects[req.id] ?? rect : slid
             }
             pane.meta.rect = rect
+            if let manual = req.manualPlacement { pane.meta.manuallyPlaced = manual }
             var meta = pane.meta
             meta.rect = rect
             let targets = remotes

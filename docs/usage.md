@@ -25,8 +25,10 @@ chrome show while zoomed. The toggle restores frame and camera; focus moves,
 ## Panes
 
 `⌘T` opens a pane beside the focused one (direction and size configurable),
-focuses and centers it. It inherits the focused pane's cwd and `⌘+/-` zoom.
-`⌘⇧H/J/K/L` opens on a fixed side instead. `⌘W` closes, `⌘R` renames (the
+focuses and centers it. It inherits the focused pane's cwd and `⌘+/-` zoom,
+but starts independent work: no group membership or spawn cable.
+`⌘⇧H/J/K/L` splits on a fixed side and stays with the current work.
+`⌘W` closes, `⌘R` renames (the
 `✻`-style names in the titlebar; on a grouped pane it renames the group).
 Opt-drag on empty space draws a pane of whatever size you drag.
 
@@ -63,7 +65,7 @@ doesn't flicker the title. Remote panes are named per host.
 
 ## Cables
 
-A pane that spawned another (`gctd open` from it, `⌘T` and `⌘⇧H/J/K/L` from the
+A pane that spawned another (`gctd open` from it or `⌘⇧H/J/K/L` from the
 focused pane) is wired to it with a cable. Each cable gets one color from your
 ghostty palette, hashed from its "start -> end" window names when the cable
 first appears; it keeps that color if the windows are renamed later.
@@ -118,22 +120,33 @@ and foreign groups refuse the join. A group with no members left is deleted.
 Right-click anywhere off-pane pops one menu: selection actions when live,
 group actions on a group background, plus "New pane here".
 
-## Relax
+## Arrange
 
-Arrange > Arrange By > Relation (the default) works on the selection, else the
-focused group, else everything; `⌘⇧A` (`relax-layout`) always works on
-everything. Panes lay out as a
-left-to-right tree of the cables: a pane sits right of the pane that spawned
-it, siblings stack in a column (keeping their top-to-bottom order) with room
-for the cables to bundle, and unrelated panes pack in rows. Groups move as
-blocks.
+**Compact Workspace** (`⌘⇧A`, config action `relax-layout`) starts from the
+focused terminal. An explicit group wins. For loose panes, GCT weighs spawn
+links, project and task context, focus and input history, and window positions.
+It also compares a few signals from visible terminal text, such as local ports
+or service names, without saving the text. Proximity or the same cwd alone
+won't merge separate tasks. A workspace that already fits may not move at all.
 
-Panes glide to their new spots (over `camera-animation-duration`) and the
-focused pane holds still: the camera stays put and the rest of the layout moves
-around it.
+Significantly dragging a pane keeps its chosen position for future compaction,
+even if it still belongs to the task. The pane's titlebar menu also offers
+**Keep Position in Workspace** and **Allow Workspace to Move This Pane**.
+The focused pane and camera stay put, sizes and explicit group membership
+don't change, and compaction never runs on its own when a pane opens or closes.
 
-It keeps your current top-to-bottom order and the middle of the layout, and is
-deterministic: the same canvas relaxes the same way every time. Nothing is live, and Undo Arrange reverts it.
+**Arrange → Explain Workspace…** shows the last decision for the focused
+workspace, or previews current inference if none is available. It lists which
+panes connected, which signals counted, and why other panes stayed out. The
+report contains signal names, not terminal text, and can be copied.
+
+**Relation** in the Arrange menu still draws a left-to-right tree of the cables:
+children sit to the right of their parent, siblings stack in top-to-bottom
+order, and unrelated trees wrap in rows. It uses the selection, else the
+focused group, else the whole canvas. Outside a group, groups move as blocks.
+
+Panes glide to their new spots over `camera-animation-duration`.
+**Undo Arrange** reverts either action.
 
 ## Floating
 

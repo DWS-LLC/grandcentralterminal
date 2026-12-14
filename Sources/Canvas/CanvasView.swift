@@ -90,7 +90,7 @@ final class CanvasView: NSView {
     }
 
     // The viewport above a bottom bar, before any PiP is dodged.
-    private var fitViewport: CGRect {
+    var fitViewport: CGRect {
         let barH = GCTConfig.current.statusbarEnabled
             && GCTConfig.current.statusbarPosition == .bottom
             && statusBar?.superview != nil ? statusBar?.barHeight ?? 0 : 0
@@ -211,7 +211,7 @@ final class CanvasView: NSView {
     private enum Drag {
         case none
         case pan(start: CGPoint, offset0: CGPoint)
-        case move(id: PaneID, grabDelta: CGPoint)
+        case move(id: PaneID, grabDelta: CGPoint, origin: CGPoint)
         case resize(id: PaneID, zone: PaneView.ResizeZone, rect0: NSRect)
         case surfaceClick(id: PaneID, button: ghostty_input_mouse_button_e)
         // Rubber-band: right-drag on empty space stages a multi-select
@@ -235,7 +235,7 @@ final class CanvasView: NSView {
     // The pointer has it: daemon rects wait for the release.
     func isHeld(_ id: PaneID) -> Bool {
         switch drag {
-        case .move(let p, _), .resize(let p, _, _):
+        case .move(let p, _, _), .resize(let p, _, _):
             return p == id
         case .multiMove(let members, _, _), .groupMove(_, _, let members, _):
             return members.contains(id)
@@ -1215,7 +1215,7 @@ final class CanvasView: NSView {
             if live { dropComposition() }
         }
         focusedID = id
-        arrange.noteFocus(id)
+        arrange.noteFocus(id, deliberate: raise && live)
         // Hover focus (raise: false) sweeps past panes you never used.
         if live, raise { paneRecency.touch(id) }
         guard live else {
@@ -1352,7 +1352,8 @@ final class CanvasView: NSView {
                 }
                 drag = .move(id: pane.id,
                              grabDelta: CGPoint(x: world.x - pane.frame.minX,
-                                                y: world.y - pane.frame.minY))
+                                                y: world.y - pane.frame.minY),
+                             origin: pane.frame.origin)
                 return
             }
             let pane = panes[pane.id] ?? pane
@@ -1669,7 +1670,7 @@ final class CanvasView: NSView {
             }
             refreshGroupViews()
             refreshOcclusion()
-        case .move(let id, let grabDelta):
+        case .move(let id, let grabDelta, _):
             guard let pane = panes[id] else { return }
             let world = worldPoint(event)
             var rect = NSRect(x: world.x - grabDelta.x, y: world.y - grabDelta.y,
@@ -1888,7 +1889,9 @@ final class CanvasView: NSView {
             }
         }
         switch drag {
-        case .move(let id, _), .resize(let id, _, _):
+        case .move(let id, _, let start):
+            if let pane = panes[id] { commitPointerMove(pane, from: start) }
+        case .resize(let id, _, _):
             if let pane = panes[id] {
                 hub.movePane(MovePane(id: id, rect: pane.meta.rect,
                                 allowOverlap: GCTConfig.current.allowWindowOverlap, gap: currentGap()))
@@ -1896,11 +1899,10 @@ final class CanvasView: NSView {
         default:
             break
         }
-        if case .multiMove(let members, _, _) = drag {
-            for m in members {
-                guard let pane = panes[m] else { continue }
-                hub.movePane(MovePane(id: m, rect: pane.meta.rect,
-                                allowOverlap: GCTConfig.current.allowWindowOverlap, gap: currentGap()))
+        if case .multiMove(let members, let starts, _) = drag {
+            for id in members {
+                guard let pane = panes[id], let start = starts[id] else { continue }
+                commitPointerMove(pane, from: start.origin)
             }
         }
         if case .groupMove(let id, _, _, let rects0) = drag,
@@ -1918,6 +1920,17 @@ final class CanvasView: NSView {
         drag = .none
         hideSelectionBand()
         hideSnapGuides()
+    }
+
+    private func commitPointerMove(_ pane: PaneView, from start: CGPoint) {
+        let rect = pane.meta.rect
+        // Tiny moves are normal alignment. A substantial move is a layout
+        // decision; keep the resulting position on subsequent compactions.
+        let distance = hypot(rect.x - start.x, rect.y - start.y)
+        let parked = distance >= max(24, min(rect.w, rect.h) * 0.15)
+        hub.movePane(MovePane(id: pane.id, rect: rect,
+                              allowOverlap: GCTConfig.current.allowWindowOverlap, gap: currentGap(),
+                              manualPlacement: parked ? true : nil))
     }
 
     // A titlebar dot let go: it fires only if the pointer is still on it.
@@ -2111,6 +2124,14 @@ final class CanvasView: NSView {
             reset.representedObject = id.uuid.uuidString
             menu.addItem(reset)
         }
+        if let pane = panes[id], !pane.meta.floating {
+            let title = pane.meta.manuallyPlaced ? "Allow Workspace to Move This Pane" : "Keep Position in Workspace"
+            let position = NSMenuItem(title: title,
+                                      action: #selector(toggleManualPlacementFromMenu(_:)), keyEquivalent: "")
+            position.target = self
+            position.representedObject = id.uuid.uuidString
+            menu.addItem(position)
+        }
         menu.addItem(.separator())
 
         if let g = current, let meta = groupMetas[g] {
@@ -2153,6 +2174,14 @@ final class CanvasView: NSView {
         menu.addItem(fresh)
         menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
+
+    @objc private func toggleManualPlacementFromMenu(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let id = PaneID(string: raw), let pane = panes[id] else { return }
+        hub.movePane(MovePane(id: id, rect: NSRectOverlap.from(worldFrame(pane)),
+                              manualPlacement: !pane.meta.manuallyPlaced))
+    }
+
     // Right-click on non-pane canvas: ONE menu, always. Group background
     // adds rename/color/ungroup; a live selection adds group/close/
     // clear; "New pane here" is always present.
@@ -2800,8 +2829,8 @@ final class CanvasView: NSView {
         case .reloadConfig: reloadConfig()
         case .nextSession: nextSession()
         case .connectToSession: connectToSession()
-        // The whole canvas, whatever is focused: the menu narrows, the key doesn't.
-        case .relaxLayout: relaxCanvas(scope: .all)
+        case .relaxLayout: compactWorkspace()
+        case .explainWorkspace: explainWorkspace()
         case .commandGroupAssign1, .commandGroupRecall1,
              .commandGroupAssign2, .commandGroupRecall2,
              .commandGroupAssign3, .commandGroupRecall3,
@@ -3225,25 +3254,13 @@ final class CanvasView: NSView {
 
     // MARK: Pane lifecycle
 
-    func newPane() {
-        newPane(direction: GCTConfig.current.newWindowDirection)
-    }
-
-    // Directional open-new-window-*: same size rule and overlap handling
-    // as cmd+t, on the action's fixed side. Focus/camera follow only via
-    // move-focus-on-new-window (center) and camera-follows/fits-focus-move
-    // (center/fit on arrival) — see connPaneCreated. From a grouped pane
-    // the split joins that group via CreatePane.joinGroup (daemon-side).
-    func newPane(direction: GCTNewWindowDirection) {
-        // Inherit the focused pane's group: the daemon places the split
-        // inside the own group's bounds, shoves loose blockers aside
-        // along the split axis when the grown bounds demand it, and
-        // admits it (refusal = groupless pane).
-        // The host follows focus: splitting a remote pane runs the new pty
-        // on that host, in the same session (and group) as the focused pane.
+    // A directional split joins the active work. Ordinary ⌘T uses the
+    // same spatial, host and cwd defaults but starts an independent task.
+    private func newPane(direction: GCTNewWindowDirection? = nil) {
+        let parent = direction == nil ? nil : focusedID
         let host = focusedID.flatMap { panes[$0] }.flatMap(peerHost(of:))
         let cwd = focusedCwd(onPeer: host)
-        let inheritGroup = focusedID.flatMap { groupOf($0) }
+        let inheritGroup = parent.flatMap { groupOf($0) }
         // Translate the canvas group id to the one the daemon knows
         // (nil = no join).
         let remoteJoin = inheritGroup.flatMap { hub.remoteGroupID($0, owner: session) }
@@ -3252,8 +3269,8 @@ final class CanvasView: NSView {
             rect: Rect(x: r.minX, y: r.minY, w: r.width, h: r.height),
             cwd: cwd,
             allowOverlap: GCTConfig.current.allowWindowOverlap, gap: currentGap(),
-            joinGroup: remoteJoin, joinDirection: direction.rawValue,
-            parent: focusedID, host: host), owner: session)
+            joinGroup: remoteJoin, joinDirection: direction?.rawValue,
+            parent: parent, host: host), owner: session)
     }
 
     // Drag-to-create: open a pane at the drawn rect (already snapped).

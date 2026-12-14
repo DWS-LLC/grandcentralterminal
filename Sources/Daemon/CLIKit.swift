@@ -106,6 +106,7 @@ struct PaneJSON: Encodable {
     var exited: Bool
     var offline: Bool
     var floating: Bool
+    var manuallyPlaced: Bool
     var hud: HudJSON?
     var rect: RectJSON
     var title: String?
@@ -174,6 +175,7 @@ func paneJSON(_ w: Welcome, _ p: PaneMeta, names: [PaneID: String]) -> PaneJSON 
         name: names[p.id] ?? p.name ?? "Terminal",
         cwd: p.cwd, host: p.host, exited: p.exited, offline: p.offline,
         floating: p.floating,
+        manuallyPlaced: p.manuallyPlaced,
         hud: p.hud.map { HudJSON(corner: $0.corner.rawValue, dx: $0.dx, dy: $0.dy, w: $0.w, h: $0.h) },
         rect: RectJSON(x: p.rect.x, y: p.rect.y, w: p.rect.w, h: p.rect.h),
         title: p.title, proc: p.proc, exe: p.exe, repoRoot: p.repoRoot, worktree: p.worktree,

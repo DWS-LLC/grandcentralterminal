@@ -960,13 +960,20 @@ case "focus":
 case "move":
     // gctd move <pane> rect=x,y,w,h: place a pane (daemon-resolved, so
     // the no-overlap policy still holds). Scene staging for demos.
-    guard rest.count == 2, rest[1].hasPrefix("rect=") else { bad("move <pane> rect=x,y,w,h") }
+    guard (2...3).contains(rest.count), rest[1].hasPrefix("rect=") else { bad(moveUsage) }
+    let manual: Bool?
+    switch rest.dropFirst(2).first {
+    case nil: manual = nil
+    case "manual=true": manual = true
+    case "manual=false": manual = false
+    default: bad(moveUsage)
+    }
     let c = needClient()
     guard let w = c.welcome() else { die("no reply from daemon") }
     guard let pane = resolvePane(w, rest[0]) else { missing("pane \(rest[0])") }
     let rect = parseRect(String(rest[1].dropFirst("rect=".count)))
     needFloor(Extent(w: rect.w, h: rect.h), cells: w.cells ?? .fallback, hint: .points)
-    _ = c.conn.send(tag: .movePane, json: MovePane(id: pane.id, rect: rect))
+    _ = c.conn.send(tag: .movePane, json: MovePane(id: pane.id, rect: rect, manualPlacement: manual))
     exit(0)
 
 case "hud":

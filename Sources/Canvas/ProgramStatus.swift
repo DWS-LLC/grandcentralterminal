@@ -228,6 +228,10 @@ final class ProgramStatusStore {
         (panes[pane]?.records.values.sorted { $0.seq < $1.seq }) ?? []
     }
 
+    func workspaceTitle(for pane: PaneID) -> String? {
+        panes[pane]?.records[""]?.title
+    }
+
     // The difference between two states of one pane's records: a record is
     // changed when its seq moved (every report replaces it, even an equal
     // one) and removed when its id is gone.

@@ -313,6 +313,7 @@ enum GCTAction: String, CaseIterable {
     case moveWindowToSnap = "move-window-to-snap"
     case reloadConfig = "reload-config"
     case relaxLayout = "relax-layout"
+    case explainWorkspace = "explain-workspace"
     case nextSession = "next-session"
     case connectToSession = "connect-to-session"
     case commandPalette = "command-palette"
@@ -987,7 +988,7 @@ struct GCTConfig {
     # the bell, OSC 7501 blocked/done/error, and `gctd notify`. Clicking
     # one focuses the pane.
     notifications = true
-    # Cables from a pane to the panes it spawned (gctd open, cmd+t from it).
+    # Cables from a pane to the panes it spawned (gctd open, directional splits).
     # Press on a cable and drag across strands to tie them together; drag a
     # tie to slide it, double-click it to remove.
     cables = false

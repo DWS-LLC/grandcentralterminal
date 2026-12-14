@@ -353,6 +353,23 @@ final class SurfaceHost: @unchecked Sendable {
         return String(decoding: Data(bytes: ptr, count: Int(text.text_len)), as: UTF8.self)
     }
 
+    // Read only the visible viewport, on demand for Compact Workspace.
+    func workspaceResources() -> Set<String> {
+        assert(Thread.isMainThread)
+        guard let s = surfaceIfOpen() else { return [] }
+        let selection = ghostty_selection_s(
+            top_left: ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_TOP_LEFT, x: 0, y: 0),
+            bottom_right: ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_BOTTOM_RIGHT, x: 0, y: 0),
+            rectangle: false)
+        var text = ghostty_text_s()
+        guard ghostty_surface_read_text(s, selection, &text) else { return [] }
+        defer { ghostty_surface_free_text(s, &text) }
+        guard let ptr = text.text, text.text_len > 0 else { return [] }
+        let count = min(Int(text.text_len), 8192)
+        let bytes = UnsafeRawBufferPointer(start: ptr.advanced(by: Int(text.text_len) - count), count: count)
+        return WorkspaceResources.hints(in: String(decoding: bytes, as: UTF8.self))
+    }
+
     // Must not race feed: drain the feed queue, then free.
     func close() {
         assert(Thread.isMainThread)

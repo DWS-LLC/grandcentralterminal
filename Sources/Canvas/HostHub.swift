@@ -235,7 +235,9 @@ final class HostHub {
 
     func movePane(_ req: MovePane) {
         guard let (c, remote) = remotePane(req.id) else { return }
-        c.movePane(MovePane(id: remote, rect: req.rect, allowOverlap: req.allowOverlap, gap: req.gap))
+        var move = req
+        move.id = remote
+        c.movePane(move)
     }
 
     /// One batch per owning daemon; each daemon only sees its own panes.

@@ -394,16 +394,21 @@ public struct MovePane: Codable, Sendable {
     // Minimum padding (world points) the daemon keeps around the pane.
     // Decodes missing (old clients) as 0 = flush.
     public var gap: Double
-    public init(id: PaneID, rect: Rect, allowOverlap: Bool = false, gap: Double = 0) {
+    // nil preserves the existing choice; drag and titlebar controls set it.
+    public var manualPlacement: Bool?
+    public init(id: PaneID, rect: Rect, allowOverlap: Bool = false, gap: Double = 0,
+                manualPlacement: Bool? = nil) {
         self.id = id; self.rect = rect; self.allowOverlap = allowOverlap; self.gap = gap
+        self.manualPlacement = manualPlacement
     }
-    enum CodingKeys: String, CodingKey { case id, rect, allowOverlap, gap }
+    enum CodingKeys: String, CodingKey { case id, rect, allowOverlap, gap, manualPlacement }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(PaneID.self, forKey: .id)
         rect = try c.decode(Rect.self, forKey: .rect)
         allowOverlap = try c.decodeIfPresent(Bool.self, forKey: .allowOverlap) ?? false
         gap = try c.decodeIfPresent(Double.self, forKey: .gap) ?? 0
+        manualPlacement = try c.decodeIfPresent(Bool.self, forKey: .manualPlacement)
     }
 }
 
@@ -440,6 +445,7 @@ public struct PaneMeta: Codable, Sendable {
     // Floating: ignores same-group/ungrouped overlap (still hard-blocked
     // by foreign group bounds). Decodes missing (old daemons) as false.
     public var floating: Bool
+    public var manuallyPlaced = false   // Compact Workspace leaves this frame fixed.
     // Daemon-observed context that feeds auto names and the spring layout.
     // All decode missing (old daemons) as nil.
     public var proc: String?      // foreground command line ("nvim a.swift"); nil = idle shell
@@ -466,7 +472,7 @@ public struct PaneMeta: Codable, Sendable {
     }
     enum CodingKeys: String, CodingKey {
         case id, rect, name, cwd, host, title, exited, floating
-        case proc, exe, repoRoot, worktree, parent, guestOf, offline, hud
+        case proc, exe, repoRoot, worktree, parent, guestOf, offline, hud, manuallyPlaced
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -478,6 +484,7 @@ public struct PaneMeta: Codable, Sendable {
         title = try c.decodeIfPresent(String.self, forKey: .title)
         exited = try c.decodeIfPresent(Bool.self, forKey: .exited) ?? false
         floating = try c.decodeIfPresent(Bool.self, forKey: .floating) ?? false
+        manuallyPlaced = try c.decodeIfPresent(Bool.self, forKey: .manuallyPlaced) ?? false
         proc = try c.decodeIfPresent(String.self, forKey: .proc)
         exe = try c.decodeIfPresent(String.self, forKey: .exe)
         repoRoot = try c.decodeIfPresent(String.self, forKey: .repoRoot)

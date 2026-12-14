@@ -45,6 +45,11 @@ enum GCTMenus {
         menu.addItem(NSMenuItem(title: "Arranges", action: #selector(CanvasView.arrangeScopeInfo(_:)),
                                 keyEquivalent: ""))
         menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: CanvasView.compactWorkspaceTitle,
+                                action: #selector(CanvasView.compactWorkspaceMenu(_:)),
+                                keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Explain Workspace…",
+                                action: #selector(CanvasView.explainWorkspaceMenu(_:)), keyEquivalent: ""))
         menu.addItem(actionItem(ArrangeMode.relationTitle, ArrangeAction(change: .relation, scope: .auto), nil))
         for key in ArrangeKey.allCases {
             menu.addItem(actionItem(key.title, ArrangeAction(change: .key(key), scope: .auto), nil))
@@ -120,6 +125,14 @@ extension CanvasView: NSMenuItemValidation {
         }
     }
 
+    @objc func compactWorkspaceMenu(_ sender: NSMenuItem) {
+        compactWorkspace()
+    }
+
+    @objc func explainWorkspaceMenu(_ sender: NSMenuItem) {
+        explainWorkspace()
+    }
+
     @objc func undoArrangeMenu(_ sender: NSMenuItem) {
         undoArrange()
     }
@@ -176,6 +189,10 @@ extension CanvasView: NSMenuItemValidation {
             case .shape(let shape): item.state = sorting && shape == arrange.shape ? .on : .off
             }
             return panes.count >= 2
+        case #selector(compactWorkspaceMenu(_:)):
+            return canCompactWorkspace()
+        case #selector(explainWorkspaceMenu(_:)):
+            return focusedID != nil
         case #selector(undoArrangeMenu(_:)):
             return !arrange.undo.isEmpty
         case #selector(arrangeScopeInfo(_:)):

@@ -123,6 +123,12 @@ public enum AutoName {
         return [shown, dir].joined(separator: separator)
     }
 
+    // Only task text emitted by a recognized agent is a grouping signal.
+    static func agentTask(proc: String?, title: String?) -> String? {
+        guard let cmd = Command(proc), agents.contains(cmd.name) else { return nil }
+        return task(title, limit: maxTitleChars)?.lowercased()
+    }
+
     // "⠂ Fix pip bug" -> "Fix pip bug"; spinner glyphs and the agent's own
     // name carry no task.
     private static func task(_ title: String?, limit: Int = maxTaskChars) -> String? {

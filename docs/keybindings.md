@@ -19,7 +19,7 @@ hotkey is the one exception, a system-wide key that can't be a sequence.
 
 | Key | Action | Config name |
 | --- | --- | --- |
-| `⌘T` | new pane | `new-pane` |
+| `⌘T` | open an independent pane beside the focused one | `new-pane` |
 | `⌘W` | close focused pane (every selected pane when focused is selected) | `close-pane` |
 | `⌘R` | rename focused pane (its group, if it has one) | `rename-pane` |
 | `⌘F` | float / re-tile focused pane | `toggle-floating` |
@@ -59,7 +59,7 @@ hotkey is the one exception, a system-wide key that can't be a sequence.
 | `⌘⇧S` | toggle window snapping (session-only, never moves panes) | `toggle-snapping` |
 | `⌘⇧R` | reload `config.toml` | `reload-config` |
 | `⌘⇧M` | move the focused pane to its nearest snap target (works with snapping off) | `move-window-to-snap` |
-| `⌘⇧A` | relax layout: the whole canvas as a left-to-right tree of the cables | `relax-layout` |
+| `⌘⇧A` | Compact Workspace: pack the focused pane’s group or inferred workspace without moving the focused pane | `relax-layout` |
 | `⌘⇧E` | next session: swap the canvas to the next machine's ([remote.md](remote.md#sessions)) | `next-session` |
 | | connect to a session by address, or pick one found on the network (also ⌘P's last row, ⌘⇧P, right-click → Session; [remote.md](remote.md#connect-without-config)) | `connect-to-session` |
 | `⌘Q` | quit the canvas; panes keep running in `gctd` | |

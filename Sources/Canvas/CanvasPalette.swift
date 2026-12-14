@@ -137,7 +137,8 @@ extension CanvasView {
 
     // "open-new-window-above" reads "Open New Window Above".
     private static func title(of action: GCTAction) -> String {
-        action.rawValue.split(separator: "-").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+        if action == .relaxLayout { return compactWorkspaceTitle }
+        return action.rawValue.split(separator: "-").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
     }
 
     // `answers` is the JSON object of what the palette asked for; nil when it asked nothing.

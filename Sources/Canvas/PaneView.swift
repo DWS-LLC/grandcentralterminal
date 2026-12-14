@@ -171,6 +171,7 @@ final class PaneView: NSView {
         self.meta.title = meta.title
         self.meta.cwd = meta.cwd
         self.meta.floating = meta.floating
+        self.meta.manuallyPlaced = meta.manuallyPlaced
         self.meta.offline = meta.offline
         self.meta.hud = meta.hud
         applyChrome()
