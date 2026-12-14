@@ -1,19 +1,31 @@
 // Terminal cells <-> pane points. Cell size follows the font, which only
-// the canvas knows: it measures a surface and pushes the result to the
+// the canvas knows: it measures the font and pushes the result to the
 // daemon (LayoutPolicy), the daemon hands it to the CLI (Welcome). So the
 // CLI can size panes in cells, and everyone agrees on the smallest pane.
 //
 //   ┌──────────────────────┐ ┐
-//   │ titlebar             │ │ chromeH: titlebar + bottom border
+//   │ titlebar             │ │ chromeH: titlebar + bottom border + vertical padding
 //   ├──────────────────────┤ ┘
 //   │  cols × cellW        │
 //   │  rows × cellH        │
 //   └──────────────────────┘
-//    chromeW: left + right border
+//    chromeW: both side borders + horizontal padding
 //
 // Pure math, no AppKit: runs in the CLI and the daemon.
 
 import Foundation
+
+// A PTY's winsize is two nonzero unsigned shorts. A peer hosting the PTY
+// needs the grid from the canvas that placed it, even with a different font.
+public struct TerminalGrid: Codable, Equatable, Sendable {
+    public let cols: UInt16
+    public let rows: UInt16
+
+    public init(cols: UInt16, rows: UInt16) {
+        self.cols = max(1, cols)
+        self.rows = max(1, rows)
+    }
+}
 
 public struct CellMetrics: Codable, Sendable, Equatable {
     public var cellW: Double
@@ -39,7 +51,17 @@ public struct CellMetrics: Codable, Sendable, Equatable {
 
     // The grid that fits `e`: 120x30pt is 14x0 cells, all titlebar.
     public func grid(of e: Extent) -> (cols: Int, rows: Int) {
-        (Int(max(0, (e.w - chromeW) / cellW)), Int(max(0, (e.h - chromeH) / cellH)))
+        func count(_ points: Double, _ cell: Double) -> Int {
+            Int(min(Double(UInt16.max), max(0, points / cell)))
+        }
+        return (count(e.w - chromeW, cellW), count(e.h - chromeH, cellH))
+    }
+
+    public func terminalGrid(rect: Rect, hud: HudPlacement? = nil) -> TerminalGrid {
+        let size = Extent(w: hud?.w ?? rect.w, h: hud?.h ?? rect.h)
+        let g = grid(of: size)
+        return TerminalGrid(cols: UInt16(max(Self.minCols, g.cols)),
+                            rows: UInt16(max(Self.minRows, g.rows)))
     }
 
     public var floor: Extent { frame(cols: Self.minCols, rows: Self.minRows) }

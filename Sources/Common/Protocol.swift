@@ -273,6 +273,8 @@ public struct Hello: Codable, Sendable {
 
 public struct CreatePane: Codable, Sendable {
     public var rect: Rect
+    // The owner's terminal size for a guest PTY. Older peers omit it.
+    public var initialGrid: TerminalGrid?
     public var cwd: String?
     public var name: String?
     public var command: String?   // e.g. "ssh host" for remote panes; nil = default shell
@@ -311,8 +313,10 @@ public struct CreatePane: Codable, Sendable {
                 joinGroup: GroupID? = nil, joinDirection: String? = nil,
                 keepOpen: Bool = false,
                 parent: PaneID? = nil, reqID: String? = nil,
-                host: String? = nil, hud: HudPlacement? = nil, worktree: String? = nil) {
+                host: String? = nil, hud: HudPlacement? = nil, worktree: String? = nil,
+                initialGrid: TerminalGrid? = nil) {
         self.rect = rect; self.cwd = cwd; self.name = name
+        self.initialGrid = initialGrid
         self.command = command; self.allowOverlap = allowOverlap; self.gap = gap
         self.joinGroup = joinGroup; self.joinDirection = joinDirection
         self.keepOpen = keepOpen
@@ -323,11 +327,12 @@ public struct CreatePane: Codable, Sendable {
     }
     enum CodingKeys: String, CodingKey {
         case rect, cwd, name, command, allowOverlap, gap, joinGroup, joinDirection
-        case keepOpen, parent, reqID, host, hud, worktree
+        case keepOpen, parent, reqID, host, hud, worktree, initialGrid
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         rect = try c.decode(Rect.self, forKey: .rect)
+        initialGrid = try c.decodeIfPresent(TerminalGrid.self, forKey: .initialGrid)
         cwd = try c.decodeIfPresent(String.self, forKey: .cwd)
         name = try c.decodeIfPresent(String.self, forKey: .name)
         command = try c.decodeIfPresent(String.self, forKey: .command)

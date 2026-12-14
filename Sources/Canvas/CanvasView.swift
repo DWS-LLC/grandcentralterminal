@@ -145,14 +145,6 @@ final class CanvasView: NSView {
     // Right-click on a group background arms a possible group drag;
     // cleared on up (menu) or when the drag confirms.
     var pendingRightGroup: CGPoint?
-    // Points per terminal cell, measured from any open surface (all panes
-    // share the ghostty app config, so one measurement serves every
-    // cols/rows <-> frame conversion). Nil until a surface exists.
-    // Internal for keyboard-resize step; refreshCellMetrics keeps it fresh.
-    var cellSize: CGSize?
-    // A grid-sized pane created on an empty canvas got a provisional frame
-    // (nothing to measure yet); corrected once its surface reports metrics.
-    private var pendingGridFixup: (cols: Int, rows: Int)?
     // Directional split from a grouped pane joins it via CreatePane.joinGroup
     // (daemon places inside own bounds + admits; groupMeta broadcast
     // updates views). No client-side pending state.
@@ -243,13 +235,7 @@ final class CanvasView: NSView {
             return false
         }
     }
-    // Who owns the current trackpad scroll gesture, momentum tail
-    // included. Decided on the first event of a gesture so inertia
-    // follows the fingers' target, not wherever the cursor drifts to.
-    private enum ScrollOwner {
-        case none, canvas, terminal(PaneID)
-    }
-    private var scrollOwner = ScrollOwner.none
+    private var scrollGesture = ScrollGesture()
     // Window snapping: guide overlay + drag-create state. Overlay views
     // are created lazily (first snap event) so startup stays identical.
     private var snapOverlay: SnapOverlay?
@@ -319,6 +305,7 @@ final class CanvasView: NSView {
         // HUDs stay up across the switch; the keyboard goes back to the world.
         blurHud()
         drag = .none
+        scrollGesture.cancel()
         hoverID = nil
         if linkPane != nil {
             linkPane = nil
@@ -369,10 +356,8 @@ final class CanvasView: NSView {
 
     // MARK: Setup
 
-    func setup() {
-        ghosttyApp = GhosttyApp(delegate: self)
-        reportStatus()
-        loadConfigKeys()
+    func setupTerminals(_ app: GhosttyApp) {
+        ghosttyApp = app
         worldView.wantsLayer = true
         addSubview(worldView)
         worldView.frame = bounds
@@ -381,6 +366,12 @@ final class CanvasView: NSView {
         setupMotion()
         hud.floor = { [weak self] in self?.cells.floor ?? CellMetrics.fallback.floor }
         setupHud()
+    }
+
+    func setup() {
+        setupTerminals(GhosttyApp(delegate: self))
+        reportStatus()
+        loadConfigKeys()
         fill.frame = bounds
         addSubview(fill, positioned: .below, relativeTo: worldView)
         window?.acceptsMouseMovedEvents = true
@@ -474,6 +465,19 @@ final class CanvasView: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyTheme()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        guard window != nil, ghosttyApp != nil else { return }
+        for owner in canvases.keys {
+            withCanvas(owner) {
+                refreshCellMetrics(owner: owner)
+                for pane in panes.values { pane.syncSurfaceSize() }
+            }
+        }
+        for pane in hud.all { pane.syncSurfaceSize() }
+        scheduleRenderZoom()
     }
 
     override var acceptsFirstResponder: Bool { true }
@@ -606,11 +610,28 @@ final class CanvasView: NSView {
         Double(GCTConfig.current.windowGap)
     }
 
-    // Placement policy pushed to every daemon on connect and reload.
-    func layoutPolicy() -> LayoutPolicy {
-        LayoutPolicy(gap: currentGap(), titleClearance: Double(PaneView.titleBarHeight),
-                     cells: measuredCells)
+    private var inheritedFontSize: Float {
+        guard let id = focusedID, let surface = panes[id]?.host?.surfaceIfOpen() else { return 0 }
+        return ghostty_surface_inherited_font_size(surface)
     }
+
+    // Measure the font a new pane in this session will actually inherit.
+    // Include Ghostty's configured insets as well as our titlebar and border.
+    func refreshCellMetrics(owner: String, force: Bool = false) {
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let bw = GCTTheme.current.borderWidth
+        let measured = ghosttyApp?.gridMetrics(scale: scale, fontSize: inheritedFontSize).map { m in
+            CellMetrics(cellW: m.cell.width, cellH: m.cell.height,
+                        chromeW: bw * 2 + m.padding.width,
+                        chromeH: PaneView.titleBarHeight + bw + m.padding.height)
+        }
+        guard force || cur.cells != measured else { return }
+        cur.cells = measured
+        hub.setLayoutPolicy(LayoutPolicy(gap: currentGap(), titleClearance: PaneView.titleBarHeight,
+                                         cells: measured), owner: owner)
+    }
+
+    private var cells: CellMetrics { cur.cells ?? .fallback }
 
     // Air a snap must leave between facing edges. Panes only block each
     // other when overlap is off; with it on, snaps may land flush.
@@ -869,19 +890,12 @@ final class CanvasView: NSView {
 
     private func hideSnapGuides() { snapOverlay?.hide() }
 
-    // cols×rows under the pointer for the drag-create rect. Mirrors
-    // frameForGrid (titlebar + border included) so the pill reads the
-    // terminal size the pane will actually open at.
+    // A partial cell does not fit. Match the same calculation as the PTY.
     private func gridSizeText(for rect: NSRect) -> String {
-        guard let cell = cellSize, cell.width > 0, cell.height > 0 else {
-            return "\(Int(rect.width))×\(Int(rect.height))pt"
-        }
-        let bw = GCTTheme.current.borderWidth
-        let cols = max(1, Int(round((rect.width - bw * 2) / cell.width)))
-        let rows = max(1, Int(round(
-            (rect.height - PaneView.titleBarHeight - bw) / cell.height)))
-        return "\(cols)×\(rows)"
+        let grid = cells.grid(of: Extent(w: rect.width, h: rect.height))
+        return "\(grid.cols)×\(grid.rows)"
     }
+
     // Session-only flip (never moves panes). Guides clear when turning
     // off mid-drag; turning on just arms future drags.
     func toggleSnapping() {
@@ -906,7 +920,7 @@ final class CanvasView: NSView {
         applyTheme()
         syncStatusBarToConfig()
         for owner in hub.owners() {
-            hub.setLayoutPolicy(layoutPolicy(), owner: owner)
+            withCanvas(owner) { refreshCellMetrics(owner: owner, force: true) }
         }
         // Gap raised (or overlap flipped off): existing panes keep
         // their flush frames until something moves. Spread them to
@@ -1066,7 +1080,7 @@ final class CanvasView: NSView {
     private var renderZoomWork: DispatchWorkItem?
     private static let renderZoomSettle: TimeInterval = 0.25
 
-    private func scheduleRenderZoom() {
+    func scheduleRenderZoom() {
         renderZoomWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             self?.applyRenderZoom()
@@ -1076,6 +1090,8 @@ final class CanvasView: NSView {
     }
 
     private func applyRenderZoom() {
+        // Preserve the hit cell while a press or selection is in progress.
+        if case .surfaceClick = drag { return }
         for pane in panes.values {
             let origin = camera.worldToScreen(worldFrame(pane).origin)
             let size = worldFrame(pane).size
@@ -1140,8 +1156,11 @@ final class CanvasView: NSView {
     // MARK: Pane lookup helpers
 
     private func topPane(at worldPoint: CGPoint, grab: CGFloat = 0) -> PaneView? {
-        for id in zOrder.reversed() {
-            if let pane = panes[id], pane.containsWorld(worldPoint, grab: grab) { return pane }
+        // Floating and focus-zoomed panes are drawn above the regular
+        // z-order. Hit-test the actual stack, skipping parked sessions.
+        for case let pane as PaneView in worldView.subviews.reversed()
+            where !pane.isHidden && pane.containsWorld(worldPoint, grab: grab) {
+            return pane
         }
         return nil
     }
@@ -1214,7 +1233,9 @@ final class CanvasView: NSView {
             panes[old]?.isFocused = false
             if live { dropComposition() }
         }
+        let changed = focusedID != id
         focusedID = id
+        if changed, let owner = hub.owner(of: id) { refreshCellMetrics(owner: owner) }
         arrange.noteFocus(id, deliberate: raise && live)
         // Hover focus (raise: false) sweeps past panes you never used.
         if live, raise { paneRecency.touch(id) }
@@ -1276,7 +1297,15 @@ final class CanvasView: NSView {
     private var pendingClickFocus: (id: PaneID, at: CGPoint)?
     private static let clickSlop: CGFloat = 4
 
+    // A fresh press stops a camera flight or coasting pan before the
+    // hit test. Otherwise a stationary click can turn into a text drag.
+    private func beginPointerGesture() {
+        cancelCameraAnim()
+        scrollGesture.cancel()
+    }
+
     override func mouseDown(with event: NSEvent) {
+        beginPointerGesture()
         // A click that reaches the canvas is outside the switcher and the palette.
         closeOverlays()
         window?.makeFirstResponder(self)
@@ -1879,6 +1908,7 @@ final class CanvasView: NSView {
             let mods = GhosttyMods(event.modifierFlags)
             pane.host?.mousePos(x: local.x, y: local.y, mods: mods)
             pane.host?.mouseButton(GHOSTTY_MOUSE_RELEASE, button, mods)
+            scheduleRenderZoom()
         }
         // The camera follows only after the terminal saw its release, so
         // the app gets press + release at the same geometry.
@@ -1964,6 +1994,7 @@ final class CanvasView: NSView {
     // pops its menu (rename, color, ungroup); right-click on empty space
     // pans nothing and shows the canvas menu (new pane here).
     override func rightMouseDown(with event: NSEvent) {
+        beginPointerGesture()
         closeOverlays()
         window?.makeFirstResponder(self)
         if hud.rightMouseDown(event, at: viewPoint(event)) == .taken { return }
@@ -2055,6 +2086,7 @@ final class CanvasView: NSView {
             pane.host?.mousePos(x: local.x, y: local.y, mods: mods)
             pane.host?.mouseButton(GHOSTTY_MOUSE_RELEASE, button, mods)
             drag = .none
+            scheduleRenderZoom()
             return
         }
         // End of a rubber-band or group move: shared finish path. A tiny
@@ -2603,58 +2635,36 @@ final class CanvasView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        // Hover routes the scroll: over a terminal surface it goes to the
-        // terminal (scrollback, alt-screen, mouse reporting — the core
-        // decides). Everywhere else is map-like: a trackpad two-finger
-        // drag pans, a mouse wheel zooms at the cursor, and pinch
-        // (magnify) zooms. Wheel vs trackpad splits on scroll phase
-        // (smooth-scroll mice report precise deltas but no phase). No
-        // modifier needed. Deltas already honor the user's
-        // scroll-direction preference; momentum-phase events take the
-        // same path, giving inertial pan for free.
-        // Shape mirrors Ghostty's own SurfaceView: raw deltas (2x for
-        // precise devices), precision+momentum packed into scroll mods.
-        if hud.scroll(event, at: viewPoint(event)) == .taken { return }
-        if GCTConfig.current.scrollOnTerminalHover {
-            let world = worldPoint(event)
-            // The gesture's first event picks the owner (terminal under
-            // the cursor, else canvas) and the momentum tail keeps it:
-            // a canvas pan coasts across terminals without snagging, a
-            // terminal flick keeps scrolling its scrollback. Wheel
-            // events carry no phases and re-pick every tick.
-            let momentum = event.momentumPhase != []
-            var unowned = false
-            if case .none = scrollOwner { unowned = true }
-            if !momentum && (unowned || event.phase.contains(.began) || event.phase == []) {
-                if let pane = topPane(at: world), pane.surfaceContains(world) {
-                    scrollOwner = .terminal(pane.id)
-                } else {
-                    scrollOwner = .canvas
-                }
+        let p = viewPoint(event)
+        let world = camera.screenToWorld(p)
+        let target = scrollGesture.target(phase: event.phase, momentum: event.momentumPhase) {
+            if let pane = hud.pane(at: p) {
+                return pane.surfaceContains(p) ? .hud(pane.id) : .chrome
             }
-            // Release at the end of inertia, or right away for wheel
-            // ticks. A finger-lift (phase .ended) may still coast, so it
-            // keeps the owner; the next .began re-picks anyway.
-            defer {
-                let wheel = !momentum && event.phase == []
-                if wheel || event.momentumPhase.contains(.ended)
-                    || event.momentumPhase.contains(.cancelled) {
-                    scrollOwner = .none
-                }
+            guard GCTConfig.current.scrollOnTerminalHover else { return .legacy }
+            if let pane = topPane(at: world), pane.surfaceContains(world) {
+                return .terminal(pane.id)
             }
-            if case .terminal(let id) = scrollOwner, let pane = panes[id] {
-                let m = event.hasPreciseScrollingDeltas ? 2.0 : 1.0
-                pane.host?.mouseScroll(x: event.scrollingDeltaX * m,
-                                       y: event.scrollingDeltaY * m,
-                                       mods: GhosttyScrollMods(event))
-                return
-            }
+            return .canvas
+        }
+
+        switch target {
+        case nil, .chrome:
+            return
+        case .hud(let id):
+            if !hud.isHidden { hud.pane(id)?.scrollTerminal(event, at: p) }
+            return
+        case .terminal(let id):
+            panes[id]?.scrollTerminal(event, at: world)
+            return
+        case .legacy:
+            break
+        case .canvas:
             // Pane zoom holds the camera: gestures off-pane would zoom
             // out from under the zoomed pane and strand it. Terminal hover
             // scroll still reaches the pane above.
             guard !isPaneZoomed else { return }
             cancelCameraAnim()
-            let p = viewPoint(event)
             if isTrackpadScroll(event) {
                 // Grab-style on both axes (matches left-drag empty-space
                 // pan, which adds the pointer delta): vertical deltas
@@ -2680,21 +2690,18 @@ final class CanvasView: NSView {
             cancelCameraAnim()
             camera.offset.x += event.scrollingDeltaX
             camera.offset.y -= event.scrollingDeltaY
-            rebasePanDrag(around: viewPoint(event))
+            rebasePanDrag(around: p)
             applyCamera()
             return
         }
         if abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY)
             || event.modifierFlags.contains(.shift) {
-            let pane = topPane(at: worldPoint(event)) ?? focusedID.flatMap { panes[$0] }
-            pane?.host?.mouseScroll(x: event.scrollingDeltaX,
-                                    y: event.scrollingDeltaY,
-                                    mods: GhosttyScrollMods(event))
+            let pane = topPane(at: world) ?? focusedID.flatMap { panes[$0] }
+            pane?.scrollTerminal(event, at: world, legacy: true)
             return
         }
         guard !isPaneZoomed else { return }
         cancelCameraAnim()
-        let p = viewPoint(event)
         camera.zoom(at: p, factor: exp(-event.scrollingDeltaY / 400))
         rebasePanDrag(around: p)
         applyCamera()
@@ -3304,29 +3311,17 @@ final class CanvasView: NSView {
         let dir = direction ?? cfg.newWindowDirection
         let focused = focusedID.flatMap { panes[$0] }
 
-        // Provisional until replaced below; also the virgin-canvas
-        // fallback (no surface yet to measure cells from — the grid fixup
-        // corrects it once one exists).
-        var size = NSSize(width: 900, height: 560)
-        var grid: (cols: Int, rows: Int)?
+        let anchor = focused.map(worldFrame)
+        let extent: Extent
         switch cfg.newWindowDim {
         case .fixed(let cols, let rows):
-            grid = (cols, rows)
+            extent = cells.frame(cols: cols, rows: rows)
         case .follows:
-            if let f = focused?.frame {
-                size = f.size
-            } else {
-                grid = (80, 24)  // standard terminal size
-            }
+            extent = anchor.map { Extent(w: $0.width, h: $0.height) } ?? cells.frame(cols: 80, rows: 24)
         }
-        if let grid, let measured = frameForGrid(grid.cols, grid.rows) {
-            size = measured
-        } else if let grid {
-            pendingGridFixup = grid
-        }
-
+        let size = NSSize(width: extent.w, height: extent.h)
         let origin: CGPoint
-        if let f = focused?.frame {
+        if let f = anchor {
             switch dir {
             case .right: origin = CGPoint(x: f.maxX, y: f.minY)
             case .left:  origin = CGPoint(x: f.minX - size.width, y: f.minY)
@@ -3373,16 +3368,6 @@ final class CanvasView: NSView {
             }
         }
         return rect
-    }
-
-    // Frame size for a cols x rows grid, from measured cell metrics.
-    // Includes titlebar + side/bottom border so grid panes open at the
-    // requested terminal size.
-    private func frameForGrid(_ cols: Int, _ rows: Int) -> NSSize? {
-        guard let cell = cellSize else { return nil }
-        let bw = GCTTheme.current.borderWidth
-        return NSSize(width: CGFloat(cols) * cell.width + bw * 2,
-                      height: CGFloat(rows) * cell.height + PaneView.titleBarHeight + bw)
     }
 
     func closePane(_ id: PaneID) {
@@ -3441,6 +3426,8 @@ final class CanvasView: NSView {
             if let last = zOrder.last {
                 focusPane(last)
                 if !switchingSession, cur === viewedCanvas { followFocus(last) }
+            } else if let owner = hub.owner(of: id) {
+                refreshCellMetrics(owner: owner)
             }
         }
         refreshGroupViews()
@@ -3456,14 +3443,9 @@ final class CanvasView: NSView {
         if let place = meta.hud { hud.seat(pane, at: place) }
         let scale = window?.backingScaleFactor
             ?? NSScreen.main?.backingScaleFactor ?? 2
-        // cmd-+/- zoom lives per-surface: new panes inherit the focused
-        // pane's size (0 = config default when window-inherit-font-size
-        // is off or nothing is focused).
-        let fontSize: Float = focusedID.flatMap { panes[$0]?.host?.surfaceIfOpen() }
-            .map { ghostty_surface_inherited_config($0, GHOSTTY_SURFACE_CONTEXT_WINDOW).font_size } ?? 0
         let host = SurfaceHost(paneID: meta.id, hostView: pane.surfaceHostView,
                                scale: scale, app: ghosttyApp!.app,
-                               delegate: self, fontSize: fontSize)
+                               delegate: self, fontSize: inheritedFontSize)
         host.connSend = { [weak self] id, data in
             self?.hub.sendInput(id, data)
         }
@@ -3477,18 +3459,14 @@ final class CanvasView: NSView {
             self.anyPane(id)?.programStatus = self.programStatus.summary(for: id)
         }
         pane.install(host: host)
-        // Born at ghostty's default pixel size (~49 cols), which the resize
-        // callback would send to the pty before the real size lands: btop
-        // starts on that. Size it now, so the first report is the real grid.
+        // The first matching IO resize callback attaches at this grid.
         pane.syncSurfaceSize()
         // Reports may have landed before this view existed (attach/restore).
         pane.programStatus = programStatus.summary(for: meta.id)
-        refreshCellMetrics(host)
         if meta.hud != nil {
             finishHud(pane)
             return
         }
-        applyPendingGridFixup(pane)
         panes[meta.id] = pane
         zOrder.append(meta.id)
         worldView.addSubview(pane)
@@ -3503,66 +3481,11 @@ final class CanvasView: NSView {
         cur.welcomed = true
         refreshEmptyHint()
 
-        // Attach after the surface exists; the daemon answers with the
-        // scrollback ring, then live output.
-        hub.attachPane(AttachPane(id: meta.id, cols: 80, rows: 24))
         if focus == .focus { focusPane(meta.id) }
 
-        // One layout pass later, push the real pixel size.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            self?.panes[meta.id]?.syncSurfaceSize()
-            self?.refreshOcclusion()
-            // Born at backing scale: match the current camera.
-            self?.scheduleRenderZoom()
-        }
-    }
-
-    // All panes share the ghostty app config, so any open surface yields
-    // the same cell metrics; keep the latest measurement.
-    private func refreshCellMetrics(_ host: SurfaceHost) {
-        guard let m = host.surfaceMetrics() else { return }
-        let size = CGSize(width: m.cellWidth, height: m.cellHeight)
-        guard size != cellSize else { return }
-
-        // The daemon floors panes and the CLI sizes them by it.
-        cellSize = size
-        for owner in hub.owners() {
-            hub.setLayoutPolicy(layoutPolicy(), owner: owner)
-        }
-    }
-
-    // A grid-sized pane created on an empty canvas got a provisional
-    // frame (no surface existed to measure cell size). Its surface now
-    // exists: correct the frame and persist the fixed rect.
-    private func applyPendingGridFixup(_ pane: PaneView) {
-        guard let grid = pendingGridFixup, let cell = cellSize else { return }
-        pendingGridFixup = nil
-        let bw = GCTTheme.current.borderWidth
-        let target = NSSize(width: CGFloat(grid.cols) * cell.width + bw * 2,
-                            height: CGFloat(grid.rows) * cell.height
-                                + PaneView.titleBarHeight + bw)
-        guard abs(pane.frame.width - target.width) > 0.5
-                || abs(pane.frame.height - target.height) > 0.5 else { return }
-        let rect = NSRect(origin: pane.frame.origin, size: target)
-        pane.setRect(rect, notifySurface: false)
-        hub.movePane(MovePane(id: pane.id,
-                                rect: Rect(x: rect.minX, y: rect.minY,
-                                           w: rect.width, h: rect.height),
-                                allowOverlap: GCTConfig.current.allowWindowOverlap, gap: currentGap()))
         refreshOcclusion()
+        scheduleRenderZoom()
     }
-
-    // Cells plus the chrome around them, as the daemon and CLI see it.
-    // Nil until a surface exists to measure.
-    private var measuredCells: CellMetrics? {
-        guard let cell = cellSize else { return nil }
-
-        let bw = Double(GCTTheme.current.borderWidth)
-        return CellMetrics(cellW: cell.width, cellH: cell.height,
-                           chromeW: bw * 2, chromeH: Double(PaneView.titleBarHeight) + bw)
-    }
-
-    private var cells: CellMetrics { measuredCells ?? .fallback }
 
     // Smallest pane, however it got its size: drawn, dragged, keyed, or
     // asked for (gctd open/move, lua, restore). Agents pass size=120,30
@@ -3650,9 +3573,9 @@ final class CanvasView: NSView {
         // Key repeat lands mid-glide: step from where it's headed.
         let f = worldFrame(pane)
         let step: CGFloat = {
-            if let cell = cellSize, cell.width > 0, cell.height > 0 {
+            if let cell = cur.cells {
                 let base = edge == .left || edge == .right
-                    ? cell.width : cell.height
+                    ? cell.cellW : cell.cellH
                 return base * CGFloat(cfg.resizeStepCells)
             }
             return cfg.resizeStepPoints

@@ -36,6 +36,7 @@ net:
 	scripts/build-net.sh
 
 build: net
+	@scripts/fetch-ghostty.sh
 	@if [ ! -f "$(LIBGHOSTTY_A)" ] || [ -n "$$(find patches vendor/ghostty/include/ghostty.h -newer "$(LIBGHOSTTY_A)" 2>/dev/null | head -1)" ]; then \
 		echo "== building libghostty =="; \
 		(cd vendor/ghostty && PATH="$$(dirname "$(ZIG)"):$$PATH" \

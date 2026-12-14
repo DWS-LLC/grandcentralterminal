@@ -8,6 +8,23 @@ final class GridTests: XCTestCase {
         XCTAssertEqual(m.frame(cols: 100, rows: 50), Extent(w: 808, h: 839))
     }
 
+    func testStartupGridIncludesPaddingAndUsesHudSize() {
+        let metrics = CellMetrics(cellW: 9.5, cellH: 20, chromeW: 24, chromeH: 51)
+        let rect = Rect(x: 0, y: 0, w: 974, h: 791)
+        XCTAssertEqual(metrics.terminalGrid(rect: rect), TerminalGrid(cols: 100, rows: 37))
+        let hud = HudPlacement(corner: .topRight, w: 404, h: 100)
+        XCTAssertEqual(metrics.terminalGrid(rect: rect, hud: hud), TerminalGrid(cols: 40, rows: 20))
+    }
+
+    func testPeerGridIsOptionalForOlderClients() throws {
+        var request = CreatePane(rect: Rect(x: 0, y: 0, w: 808, h: 839))
+        let old = try JSONEncoder().encode(request)
+        XCTAssertNil(try JSONDecoder().decode(CreatePane.self, from: old).initialGrid)
+        request.initialGrid = TerminalGrid(cols: 100, rows: 50)
+        let data = try JSONEncoder().encode(request)
+        XCTAssertEqual(try JSONDecoder().decode(CreatePane.self, from: data).initialGrid, request.initialGrid)
+    }
+
     func testFloorIs20x20() {
         XCTAssertEqual(m.floor, Extent(w: 168, h: 359))
     }

@@ -106,3 +106,11 @@ let package = Package(
         ),
     ]
 )
+
+#if os(macOS)
+package.targets.append(.testTarget(
+    name: "CanvasTests",
+    dependencies: ["GrandCentralTerminal", "Common", "CGhostty"],
+    path: "Tests/CanvasTests"
+))
+#endif

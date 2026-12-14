@@ -13,6 +13,7 @@ LIBGHOSTTY_A="vendor/ghostty/macos/build/ReleaseLocal/libghostty-internal.a"
 SUPPORT="$HOME/Library/Application Support/Grand Central Terminal"
 
 # 1. libghostty (zig build is incremental; cached after first run)
+scripts/fetch-ghostty.sh
 if [ ! -f "$LIBGHOSTTY_A" ] || [ -n "$(find patches vendor/ghostty/include/ghostty.h -newer "$LIBGHOSTTY_A" 2>/dev/null | head -1)" ]; then
   echo "== building libghostty =="
   (cd vendor/ghostty && PATH="$(dirname "$ZIG"):$PATH" \

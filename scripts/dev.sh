@@ -20,6 +20,7 @@ REL=".build/release"
 SOCK_WAIT_STEPS=100   # x 0.05s = 5s for the daemon to bind
 
 # libghostty only when patches/header moved (same rule as build.sh).
+scripts/fetch-ghostty.sh
 if [ ! -f "$LIBGHOSTTY_A" ] || [ -n "$(find patches vendor/ghostty/include/ghostty.h -newer "$LIBGHOSTTY_A" 2>/dev/null | head -1)" ]; then
   echo "== building libghostty =="
   (cd vendor/ghostty && PATH="$(dirname "$ZIG"):$PATH" \

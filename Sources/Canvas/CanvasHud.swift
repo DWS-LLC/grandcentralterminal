@@ -161,18 +161,13 @@ extension CanvasView: HudLayerDelegate {
     }
 
     /// A HUD built from a welcome or a create: no focus, no camera.
-    /// Attach after the surface exists; the daemon answers with the ring.
+    /// The first committed grid attaches it, just like a world pane.
     func finishHud(_ pane: PaneView) {
         autoNameRefresh.schedule()
         cur.welcomed = true
         refreshEmptyHint()
-        hub.attachPane(AttachPane(id: pane.id, cols: 80, rows: 24))
 
-        // One layout pass later, push the real pixel size.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            self?.hud.pane(pane.id)?.syncSurfaceSize()
-            self?.refreshOcclusion()
-        }
+        refreshOcclusion()
     }
 
     // MARK: HudLayerDelegate

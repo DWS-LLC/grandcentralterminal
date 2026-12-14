@@ -139,12 +139,13 @@ class Pane {
         // register a command that runs as root), so no token at all.
         resumeToken = getuid() == 0 ? nil : Pane.makeResumeToken()
 #if os(Linux)
-        let m = gct_posix_openpt(Int32(O_RDWR | O_NOCTTY))
+        let m = gct_posix_openpt(Int32(O_RDWR | O_NOCTTY | O_CLOEXEC))
 #else
         let m = posix_openpt(O_RDWR | O_NOCTTY)
 #endif
         guard m >= 0 else { throw SpawnError(code: errno) }
         masterFD = m
+        guard fcntl(m, F_SETFD, FD_CLOEXEC) == 0 else { throw SpawnError(code: errno) }
 #if os(Linux)
         guard gct_grantpt(m) == 0, gct_unlockpt(m) == 0 else { throw SpawnError(code: errno) }
 #else
@@ -158,16 +159,26 @@ class Pane {
 #endif
         let slavePath = String(cString: name)
 
-        // Seed the window size before the shell starts; keep the master out
-        // of the child via cloexec (ptyexec opens the slave itself).
-        // ioctl wants c_ulong on Glibc, UInt on Darwin — one cast each.
+        // Darwin rejects TIOCSWINSZ until the slave opens and loses the
+        // size when its last fd closes. Keep the slave open across spawn
+        // on stdin until ptyexec reopens it after setsid for the ctty.
+        let slave = open(slavePath, O_RDWR | O_NOCTTY | O_CLOEXEC)
+        guard slave >= 0 else { throw SpawnError(code: errno) }
+        defer { close(slave) }
         var ws = winsize(ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0)
 #if os(Linux)
-        _ = ioctl(m, UInt(TIOCSWINSZ), &ws)
+        let sized = ioctl(slave, UInt(TIOCSWINSZ), &ws)
+        var actions = posix_spawn_file_actions_t()
 #else
-        _ = ioctl(m, TIOCSWINSZ, &ws)
+        let sized = ioctl(slave, TIOCSWINSZ, &ws)
+        var actions: posix_spawn_file_actions_t?
 #endif
-        _ = fcntl(m, F_SETFD, FD_CLOEXEC)
+        guard sized == 0 else { throw SpawnError(code: errno) }
+        let initialized = posix_spawn_file_actions_init(&actions)
+        guard initialized == 0 else { throw SpawnError(code: initialized) }
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        let duplicated = posix_spawn_file_actions_adddup2(&actions, slave, STDIN_FILENO)
+        guard duplicated == 0 else { throw SpawnError(code: duplicated) }
 
         let helper = Pane.helperPath()
         guard FileManager.default.isExecutableFile(atPath: helper) else {
@@ -184,8 +195,8 @@ class Pane {
         var attr: posix_spawnattr_t? = nil
         posix_spawnattr_init(&attr)
         defer { posix_spawnattr_destroy(&attr) }
-        // Close every fd in the child. Per-fd FD_CLOEXEC races a concurrent
-        // spawn (another pane's master leaks in); ptyexec opens its own stdio.
+        // Only pass the explicit stdin action through to the child.
+        // Per-fd FD_CLOEXEC races a concurrent spawn on another pane.
         posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT))
 #endif
 
@@ -201,7 +212,7 @@ class Pane {
         }
 
         var pidOut: pid_t = 0
-        let rc = posix_spawn(&pidOut, args[0], nil, &attr, &cargs, &cenvp)
+        let rc = posix_spawn(&pidOut, args[0], &actions, &attr, &cargs, &cenvp)
         guard rc == 0 else { throw SpawnError(code: rc) }
         pid = pidOut
     }

@@ -215,12 +215,7 @@ final class PaneView: NSView {
         guard let host else { return }
         let backing = window?.backingScaleFactor
             ?? NSScreen.main?.backingScaleFactor ?? 2
-        // A vector-zoomed surface keeps its camera-matched scale.
-        let scale = host.scaleOverride ?? backing
-        host.setScale(scale)
-        let px = UInt32(max(1, surfaceHostView.frame.width * scale))
-        let py = UInt32(max(1, surfaceHostView.frame.height * scale))
-        host.setSize(width: px, height: py)
+        host.resize(points: surfaceHostView.bounds.size, backing: backing)
     }
 
     // Vector zoom: lower bound where tiny cells stop being worth it, and
@@ -242,7 +237,7 @@ final class PaneView: NSView {
             ?? NSScreen.main?.backingScaleFactor ?? 2
         let sideCap = Self.maxDrawableSide / (max(points.width, points.height) * backing)
         let areaCap = (Self.maxDrawablePixels / (points.width * points.height)).squareRoot() / backing
-        let zoom = min(max(camera, Self.minRenderZoom), max(1, min(sideCap, areaCap)))
+        let zoom = min(max(camera, Self.minRenderZoom, 1 / backing), max(1, min(sideCap, areaCap)))
         guard abs(zoom / CGFloat(host.zoom) - 1) > Self.zoomTolerance else { return true }
 
         return host.renderZoom(Double(zoom), base: backing, points: points) == .applied

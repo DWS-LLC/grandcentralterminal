@@ -1,0 +1,143 @@
+diff --git a/include/ghostty.h b/include/ghostty.h
+index dd1f04b..46f5555 100644
+--- a/include/ghostty.h
++++ b/include/ghostty.h
+@@ -560,6 +560,14 @@ typedef struct {
+   uint32_t cell_height_px;
+ } ghostty_surface_size_s;
+
++// Base grid of a new surface, before any extra space is balanced.
++typedef struct {
++  uint32_t cell_width_px;
++  uint32_t cell_height_px;
++  uint32_t padding_x_px;
++  uint32_t padding_y_px;
++} ghostty_grid_metrics_s;
++
+ // Config types
+
+ // config.Path
+@@ -1204,6 +1212,7 @@ GHOSTTY_API ghostty_app_t GHOSTTY_NULLABLE ghostty_app_new(const ghostty_runtime
+                                              ghostty_config_t);
+ GHOSTTY_API void ghostty_app_free(ghostty_app_t);
+ GHOSTTY_API void ghostty_app_tick(ghostty_app_t);
++GHOSTTY_API bool ghostty_app_grid_metrics(ghostty_app_t, double, float, ghostty_grid_metrics_s*);
+ GHOSTTY_API void* GHOSTTY_NULLABLE ghostty_app_userdata(ghostty_app_t);
+ GHOSTTY_API void ghostty_app_set_focus(ghostty_app_t, bool);
+ GHOSTTY_API bool ghostty_app_key(ghostty_app_t, ghostty_input_key_s);
+@@ -1222,6 +1231,7 @@ GHOSTTY_API void ghostty_surface_free(ghostty_surface_t);
+ GHOSTTY_API void* GHOSTTY_NULLABLE ghostty_surface_userdata(ghostty_surface_t);
+ GHOSTTY_API ghostty_app_t ghostty_surface_app(ghostty_surface_t);
+ GHOSTTY_API ghostty_surface_config_s ghostty_surface_inherited_config(ghostty_surface_t, ghostty_surface_context_e);
++GHOSTTY_API float ghostty_surface_inherited_font_size(ghostty_surface_t);
+ GHOSTTY_API void ghostty_surface_update_config(ghostty_surface_t, ghostty_config_t);
+ GHOSTTY_API bool ghostty_surface_needs_confirm_quit(ghostty_surface_t);
+ GHOSTTY_API bool ghostty_surface_process_exited(ghostty_surface_t);
+diff --git a/src/Surface.zig b/src/Surface.zig
+index 02fa44a..6fba2f9 100644
+--- a/src/Surface.zig
++++ b/src/Surface.zig
+@@ -474,6 +474,42 @@ const DerivedConfig = struct {
+     }
+ };
+
++pub const GridMetrics = extern struct {
++    cell_width_px: u32,
++    cell_height_px: u32,
++    padding_x_px: u32,
++    padding_y_px: u32,
++};
++
++/// Measure a new surface before creating its PTY. Use the configured
++/// padding, since the balanced padding includes leftover partial cells.
++pub fn gridMetrics(
++    app: *App,
++    config: *const configpkg.Config,
++    scale: f32,
++    points: f32,
++) !GridMetrics {
++    var conditional = try config.changeConditionalState(app.config_conditional_state);
++    defer if (conditional) |*c| c.deinit();
++    const cfg = if (conditional) |*c| c else config;
++    var derived = try DerivedConfig.init(app.alloc, cfg);
++    defer derived.deinit();
++    const dpi = scale * font.face.default_dpi;
++    const key, const grid = try app.font_grid_set.ref(&derived.font, .{
++        .points = if (points > 0) points else cfg.@"font-size",
++        .xdpi = @intFromFloat(@round(dpi)),
++        .ydpi = @intFromFloat(@round(dpi)),
++    });
++    defer app.font_grid_set.deref(key);
++    const padding = derived.scaledPadding(dpi, dpi);
++    return .{
++        .cell_width_px = grid.cellSize().width,
++        .cell_height_px = grid.cellSize().height,
++        .padding_x_px = padding.left + padding.right,
++        .padding_y_px = padding.top + padding.bottom,
++    };
++}
++
+ /// Create a new surface. This must be called from the main thread. The
+ /// pointer to the memory for the surface must be provided and must be
+ /// stable due to interfacing with various callbacks.
+diff --git a/src/apprt/embedded.zig b/src/apprt/embedded.zig
+index 05e8023..ccf15c3 100644
+--- a/src/apprt/embedded.zig
++++ b/src/apprt/embedded.zig
+@@ -1282,12 +1282,12 @@ pub const Surface = struct {
+         };
+     }
+
+-    pub fn newSurfaceOptions(self: *const Surface, context: apprt.surface.NewSurfaceContext) apprt.Surface.Options {
+-        const font_size: f32 = font_size: {
+-            if (!self.app.config.@"window-inherit-font-size") break :font_size 0;
+-            break :font_size self.core_surface.font_size.points;
+-        };
++    fn inheritedFontSize(self: *const Surface) f32 {
++        if (!self.app.config.@"window-inherit-font-size") return 0;
++        return self.core_surface.font_size.points;
++    }
+
++    pub fn newSurfaceOptions(self: *const Surface, context: apprt.surface.NewSurfaceContext) apprt.Surface.Options {
+         const working_directory: ?[*:0]const u8 = wd: {
+             if (!apprt.surface.shouldInheritWorkingDirectory(context, &self.app.config)) break :wd null;
+             const cwd = self.core_surface.pwd(self.app.core_app.alloc) catch null orelse break :wd null;
+@@ -1296,7 +1296,7 @@ pub const Surface = struct {
+         };
+
+         return .{
+-            .font_size = font_size,
++            .font_size = self.inheritedFontSize(),
+             .working_directory = working_directory,
+             .context = context,
+         };
+@@ -1830,6 +1830,16 @@ pub const CAPI = struct {
+         return v.opts.userdata;
+     }
+
++    export fn ghostty_app_grid_metrics(
++        app: *App,
++        scale: f64,
++        points: f32,
++        out: *CoreSurface.GridMetrics,
++    ) bool {
++        out.* = CoreSurface.gridMetrics(app.core_app, &app.config, @floatCast(scale), points) catch return false;
++        return true;
++    }
++
+     export fn ghostty_app_free(v: *App) void {
+         const core_app = v.core_app;
+         v.terminate();
+@@ -1968,6 +1978,12 @@ pub const CAPI = struct {
+         return surface.newSurfaceOptions(source);
+     }
+
++    // A grid measurement needs only the font size. Building a full set of
++    // surface options would allocate a working directory on every resize.
++    export fn ghostty_surface_inherited_font_size(surface: *Surface) f32 {
++        return surface.inheritedFontSize();
++    }
++
+     /// Update the configuration to the provided config for only this surface.
+     export fn ghostty_surface_update_config(
+         surface: *Surface,

@@ -6,7 +6,7 @@ import Common
 
 protocol GhosttyAppDelegate: AnyObject {
     // Terminal grid changed (cols/rows) — forward to daemon TIOCSWINSZ.
-    func surfaceResize(_ host: SurfaceHost, _ cols: UInt16, _ rows: UInt16)
+    func surfaceResize(_ host: SurfaceHost, _ cols: UInt16, _ rows: UInt16, initial: Bool)
     // Terminal wants its pane closed (shell exited or close request).
     func surfaceClose(_ host: SurfaceHost, confirmed: Bool)
     // Program title (OSC 0/2).
@@ -59,14 +59,35 @@ final class GhosttyApp: @unchecked Sendable {
     private(set) var app: UnsafeMutableRawPointer?
     private var config: UnsafeMutableRawPointer?
     private(set) var colors = GhosttyColors()
+    private var measuredScale: Double = 0
+    private var measurements = [Float: ghostty_grid_metrics_s]()
 
-    init(delegate: any GhosttyAppDelegate) {
+    // Measure at the screen backing scale, even when the focused pane is
+    // rasterized at a different camera zoom. No live surface is required.
+    func gridMetrics(scale: Double, fontSize: Float) -> (cell: CGSize, padding: CGSize)? {
+        guard let app, scale > 0 else { return nil }
+        if scale != measuredScale {
+            measuredScale = scale
+            measurements.removeAll()
+        }
+        if measurements[fontSize] == nil {
+            var m = ghostty_grid_metrics_s()
+            guard ghostty_app_grid_metrics(app, scale, fontSize, &m),
+                  m.cell_width_px > 0, m.cell_height_px > 0 else { return nil }
+            measurements[fontSize] = m
+        }
+        guard let m = measurements[fontSize] else { return nil }
+        return (CGSize(width: Double(m.cell_width_px) / scale, height: Double(m.cell_height_px) / scale),
+                CGSize(width: Double(m.padding_x_px) / scale, height: Double(m.padding_y_px) / scale))
+    }
+
+    init(delegate: any GhosttyAppDelegate, loadUserConfig: Bool = true) {
         self.delegate = delegate
 
         var argv: [UnsafeMutablePointer<CChar>?] = [nil]
         _ = ghostty_init(0, &argv)
 
-        let cfg = GhosttyApp.loadConfig()
+        let cfg = GhosttyApp.loadConfig(loadUserConfig: loadUserConfig)
         config = UnsafeMutableRawPointer(cfg)
         colors = GhosttyApp.colors(of: cfg)
 
@@ -113,10 +134,10 @@ final class GhosttyApp: @unchecked Sendable {
 
     // Base look first, then the user's own ghostty config wins on every
     // key it sets (config-file includes included below).
-    private static func loadConfig() -> ghostty_config_t {
+    private static func loadConfig(loadUserConfig: Bool = true) -> ghostty_config_t {
         guard let cfg = ghostty_config_new() else { fatalError("ghostty_config_new failed") }
         ghostty_config_load_file(cfg, GhosttyApp.baseConfigPath())
-        ghostty_config_load_default_files(cfg)
+        if loadUserConfig { ghostty_config_load_default_files(cfg) }
         ghostty_config_load_recursive_files(cfg)
         ghostty_config_finalize(cfg)
         logDiagnostics(cfg)
@@ -174,6 +195,7 @@ final class GhosttyApp: @unchecked Sendable {
     // fans out), so reload-config swaps palette + font, not just chrome.
     func reloadConfig() {
         guard let app else { return }
+        measurements.removeAll()
         let cfg = GhosttyApp.loadConfig()
         ghostty_app_update_config(app, cfg)
         if let config { ghostty_config_free(config) }
@@ -309,6 +331,7 @@ final class GhosttyApp: @unchecked Sendable {
             return true
         case GHOSTTY_ACTION_CONFIG_CHANGE:
             guard target.tag == GHOSTTY_TARGET_APP else { return true }
+            measurements.removeAll()
             colors = GhosttyApp.colors(of: action.action.config_change.config)
             return true
         default:

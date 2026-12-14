@@ -15,10 +15,10 @@ final class RemotePane: Pane {
     private let routeLock = NSLock()
     private var link: PeerLink?
     private var peerID: PaneID?
-    private var cols: UInt16 = 80
-    private var rows: UInt16 = 24
+    private var grid: TerminalGrid
 
-    init(meta: PaneMeta, hostName: String, remoteID: PaneID?) {
+    init(meta: PaneMeta, hostName: String, remoteID: PaneID?, grid: TerminalGrid) {
+        self.grid = grid
         self.hostName = hostName
         self.peerID = remoteID
         super.init(meta: meta, command: nil)
@@ -30,9 +30,9 @@ final class RemotePane: Pane {
         return peerID
     }
 
-    var size: (cols: UInt16, rows: UInt16) {
+    var size: TerminalGrid {
         routeLock.lock(); defer { routeLock.unlock() }
-        return (cols, rows)
+        return grid
     }
 
     /// Point the pane at a (re)dialed link and the guest that serves it.
@@ -64,8 +64,7 @@ final class RemotePane: Pane {
 
     override func resize(cols: UInt16, rows: UInt16) {
         routeLock.lock()
-        self.cols = cols
-        self.rows = rows
+        grid = TerminalGrid(cols: cols, rows: rows)
         routeLock.unlock()
 
         guard let (link, id) = route() else { return }

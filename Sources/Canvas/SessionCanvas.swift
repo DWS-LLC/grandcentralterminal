@@ -15,6 +15,8 @@ final class SessionCanvas {
     var panes = [PaneID: PaneView]()
     var zOrder = [PaneID]()
     var focusedID: PaneID?
+    // A new pane inherits this session's focused font, even when parked.
+    var cells: CellMetrics?
     var focusTrail = FocusTrail()
     var selectedIDs = Set<PaneID>()
     var groupMetas = [GroupID: GroupMeta]()

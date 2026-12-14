@@ -17,27 +17,23 @@ final class SurfaceHost: @unchecked Sendable {
     // Content scale the surface was last configured with; divides pixel
     // metrics back into points.
     private(set) var scale: Double
-    // Vector zoom: the camera zoom this surface is rendered at, and the
-    // exact content scale that kept its grid intact (nil = plain backing
-    // scale). See renderZoom(_:base:points:).
+    // Only a change of frame or display can resize the native grid.
+    // Camera zoom changes the rendering scale without changing the grid.
+    private var backingScale = 0.0
+    private var contentSize = CGSize.zero
     private(set) var zoom = 1.0
-    private(set) var scaleOverride: Double?
     private weak var hostView: NSView?
     // Last occlusion state from the canvas; zoom re-renders hide and restore it.
     private var visible = true
     private let lock = NSLock()
-    // Grid last reported to the daemon. Resize callbacks land on main
-    // after the fact, so they report the grid as it is NOW: a zoom
-    // re-render that probes scales and settles on the same grid sends
-    // nothing, only a real change goes out.
+    // Grid last reported to the daemon. The first committed grid attaches
+    // the pane. Subsequent changes resize the PTY.
     private var reportedGrid: (cols: UInt16, rows: UInt16)?
     // Serial queue contract: ghostty_surface_write_output must be
     // serialized per surface. All feeds go through here.
     private let feedQueue = DispatchQueue(label: "gct.surface.feed")
 
-    // fontSize: inherited zoom in points (0 = config default). Pass the
-    // focused surface's ghostty_surface_inherited_config(...).font_size
-    // so cmd-+/- zoom carries to new panes.
+    // fontSize: inherited zoom in points (0 = config default).
     init(paneID: PaneID, hostView: NSView, scale: Double, app: UnsafeMutableRawPointer?,
          delegate: any GhosttyAppDelegate, fontSize: Float = 0) {
         self.paneID = paneID
@@ -55,12 +51,17 @@ final class SurfaceHost: @unchecked Sendable {
         cfg.write_callback = { surface, data, len in
             guard len > 0, let host = SurfaceHost.from(surface) else { return }
             let bytes = Data(bytes: data, count: Int(len))  // copy before hops
-            host.connSend?(host.paneID, bytes)
+            // Ghostty writes on its IO thread. The hub's pane/connection
+            // maps are owned by the main thread, including during reconnect.
+            DispatchQueue.main.async { [weak host] in
+                guard let host, host.surfaceIfOpen() != nil else { return }
+                host.connSend?(host.paneID, bytes)
+            }
         }
-        cfg.resize_callback = { surface, _, _, _, _ in
+        cfg.resize_callback = { surface, cols, rows, _, _ in
             guard let host = SurfaceHost.from(surface) else { return }
             DispatchQueue.main.async {
-                host.reportIfMoved()
+                host.reportIfMoved(cols, rows)
             }
         }
 
@@ -97,11 +98,22 @@ final class SurfaceHost: @unchecked Sendable {
 
     // MARK: Main-thread surface API
 
-    func setScale(_ scale: Double) {
+    // A scale that preserved the old grid can be off by a cell at the new
+    // size. Size at the display scale first, then let renderZoom sharpen it.
+    func resize(points: CGSize, backing: Double) {
         assert(Thread.isMainThread)
-        self.scale = scale
-        guard let s = surfaceIfOpen() else { return }
-        ghostty_surface_set_content_scale(s, scale, scale)
+        guard contentSize != points || backingScale != backing else { return }
+        contentSize = points
+        backingScale = backing
+        useNativeScale()
+    }
+
+    private func useNativeScale() {
+        guard let s = surfaceIfOpen(), backingScale > 0 else { return }
+        ghostty_surface_hold_resize(s, true)
+        apply(scale: backingScale, points: contentSize)
+        ghostty_surface_hold_resize(s, false)
+        zoom = 1
     }
 
     // Same as cmd-+ / cmd--: ghostty regrids the surface and the resize
@@ -110,6 +122,7 @@ final class SurfaceHost: @unchecked Sendable {
     func adjustFont(by points: Double?) {
         assert(Thread.isMainThread)
         guard let s = surfaceIfOpen() else { return }
+        if zoom != 1 { useNativeScale() }
 
         var action = "reset_font_size"
         if let points {
@@ -120,12 +133,21 @@ final class SurfaceHost: @unchecked Sendable {
         }
     }
 
-    // Tell the daemon only when the grid really moved.
-    private func reportIfMoved() {
-        guard let g = grid() else { return }
-        guard reportedGrid?.cols != g.cols || reportedGrid?.rows != g.rows else { return }
-        reportedGrid = (g.cols, g.rows)
-        delegate?.surfaceResize(self, g.cols, g.rows)
+    // The renderer changes size synchronously, but the terminal coalesces
+    // resizes on its IO thread. Don't replay output into its startup grid
+    // or let an obsolete callback resize the PTY ahead of the emulator.
+    private func reportIfMoved(_ cols: UInt16, _ rows: UInt16) {
+        guard let g = grid(), g.cols == cols, g.rows == rows,
+              reportedGrid?.cols != cols || reportedGrid?.rows != rows else { return }
+        // A font action handled inside Ghostty can also change the grid.
+        // Normalize that resize before sending a SIGWINCH at camera scale.
+        if zoom != 1, reportedGrid != nil {
+            useNativeScale()
+            return
+        }
+        let initial = reportedGrid == nil
+        reportedGrid = (cols, rows)
+        delegate?.surfaceResize(self, cols, rows, initial: initial)
     }
 
     private func grid() -> (cols: UInt16, rows: UInt16)? {
@@ -150,7 +172,8 @@ final class SurfaceHost: @unchecked Sendable {
     // nearby scales until it matches, else restore and report unstable.
     func renderZoom(_ zoom: Double, base: Double, points: CGSize) -> ZoomFit {
         assert(Thread.isMainThread)
-        guard let s = surfaceIfOpen(), let target = grid() else { return .gridUnstable }
+        guard let s = surfaceIfOpen(), let target = grid(),
+              points == contentSize, base == backingScale else { return .gridUnstable }
 
         // No flashing: while probing, the renderer is told it is hidden so
         // it draws nothing mid-probe (its mailbox applies font + size in
@@ -179,18 +202,17 @@ final class SurfaceHost: @unchecked Sendable {
         if abs(zoom - 1) < Self.unitZoomTolerance {
             apply(scale: base, points: points)
             self.zoom = 1
-            scaleOverride = nil
             return .applied
         }
 
         let prior = scale
         for nudge in Self.scaleNudges {
             let candidate = base * zoom * (1 + nudge)
+            guard candidate >= 1 else { continue } // Ghostty clamps smaller scales to 1.
             apply(scale: candidate, points: points)
             guard let g = grid(), g.cols == target.cols, g.rows == target.rows else { continue }
 
             self.zoom = zoom
-            scaleOverride = candidate
             return .applied
         }
 
@@ -213,16 +235,14 @@ final class SurfaceHost: @unchecked Sendable {
     }
 
     private func apply(scale sc: Double, points: CGSize) {
-        hostView?.layer?.contentsScale = sc
-        setScale(sc)
-        setSize(width: UInt32(max(1, points.width * sc)),
-                height: UInt32(max(1, points.height * sc)))
-    }
-
-    func setSize(width px: UInt32, height py: UInt32) {
-        assert(Thread.isMainThread)
         guard let s = surfaceIfOpen() else { return }
-        ghostty_surface_set_size(s, px, py)
+        hostView?.layer?.contentsScale = sc
+        if scale != sc {
+            scale = sc
+            ghostty_surface_set_content_scale(s, sc, sc)
+        }
+        ghostty_surface_set_size(s, UInt32(max(1, points.width * sc)),
+                                 UInt32(max(1, points.height * sc)))
     }
 
     // Current grid + cell metrics. Cell pixels are at the surface's

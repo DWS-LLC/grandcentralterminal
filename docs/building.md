@@ -24,8 +24,8 @@ running `gctd` in place. `swift build -c release` is safe.
 ## Layout
 
 ```
-vendor/ghostty/          ghostty @ a3d8530d + patches/libghostty-external-io.patch
-patches/                 the external-IO delta (see patches/README.md)
+vendor/ghostty/          ghostty @ a3d8530d with GCT's embedding patches
+patches/                 external terminal IO and grid measurement
 net/                     gctnet (Rust): iroh links, PQ TLS + identity, relay, tunnels, web door
 net/web/                 the browser client, built into gctd (xterm.js 6.0.0 vendored, MIT)
 Sources/CGCTNet/         its C header
@@ -61,8 +61,9 @@ to own them, so it carries a small delta (ported from
 `GHOSTTY_BACKEND_EXTERNAL` termio backend. The app feeds raw VT bytes in via
 `ghostty_surface_write_output` (serialized on a per-surface queue) and
 receives keystrokes through the surface's `write_callback`. Grid resizes
-arrive via `resize_callback` and go to the daemon as `TIOCSWINSZ`. See
-[patches/README.md](../patches/README.md).
+arrive via `resize_callback` and go to the daemon as `TIOCSWINSZ`. The
+[grid patch](../patches/libghostty-grid.patch) measures the font and padding
+before the first pane opens so its program starts with the right grid.
 
 ## Release
 

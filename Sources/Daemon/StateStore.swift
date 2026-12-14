@@ -75,6 +75,8 @@ struct SavedProxy: Codable, Sendable {
 // Persisted layout: panes plus groups. Legacy files decode as a bare
 // [PaneMeta] (see load()); writing is always the object form.
 struct SavedState: Codable, Sendable {
+    // Used before the canvas reconnects, when restored programs start.
+    var cells: CellMetrics?
     var panes: [PaneMeta]
     var groups: [GroupMeta]
     var ties: [TieMeta]
@@ -82,13 +84,15 @@ struct SavedState: Codable, Sendable {
     // Program Resume records, one per pane that has one (see ResumeRecord).
     var resumes: [ResumeRecord]
     init(panes: [PaneMeta] = [], groups: [GroupMeta] = [], ties: [TieMeta] = [],
-         proxies: [SavedProxy] = [], resumes: [ResumeRecord] = []) {
+         proxies: [SavedProxy] = [], resumes: [ResumeRecord] = [], cells: CellMetrics? = nil) {
+        self.cells = cells
         self.panes = panes; self.groups = groups; self.ties = ties
         self.proxies = proxies; self.resumes = resumes
     }
-    enum CodingKeys: String, CodingKey { case panes, groups, ties, proxies, resumes }
+    enum CodingKeys: String, CodingKey { case panes, groups, ties, proxies, resumes, cells }
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        cells = try c.decodeIfPresent(CellMetrics.self, forKey: .cells)
         panes = try c.decodeIfPresent([PaneMeta].self, forKey: .panes) ?? []
         groups = try c.decodeIfPresent([GroupMeta].self, forKey: .groups) ?? []
         ties = try c.decodeIfPresent([TieMeta].self, forKey: .ties) ?? []

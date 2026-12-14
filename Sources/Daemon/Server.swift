@@ -108,16 +108,21 @@ final class Server {
         // Existing panes from a previous life: respawn their shells.
         // Groups restore with members pruned to live panes.
         let saved = state.load()
+        if let m = saved.cells, m.cellW > 0, m.cellH > 0 {
+            cells = m
+            cellsReported = true
+        }
         let savedRemote = Dictionary(saved.proxies.map { ($0.pane, $0.remote) },
                                      uniquingKeysWith: { first, _ in first })
         for meta in saved.panes {
             var fresh = meta
             fresh.exited = false
+            let grid = cells.terminalGrid(rect: fresh.rect, hud: fresh.hud)
             // Proxy panes keep their slot; the peer link re-attaches them.
             if fresh.host != LocalHost {
                 fresh.offline = true
                 let remoteID = savedRemote[fresh.id]
-                let proxy = RemotePane(meta: fresh, hostName: fresh.host, remoteID: remoteID)
+                let proxy = RemotePane(meta: fresh, hostName: fresh.host, remoteID: remoteID, grid: grid)
                 panes[proxy.id] = proxy
                 if let remoteID {
                     proxies[fresh.host, default: [:]][remoteID] = proxy
@@ -141,7 +146,7 @@ final class Server {
             // and it must report again if it wants one.
             let pane = Pane(meta: fresh, command: nil, resume: resume)
             do {
-                try pane.spawn(cols: 80, rows: 24)
+                try pane.spawn(cols: grid.cols, rows: grid.rows)
             } catch {
                 log("respawn failed for \(pane.id): \(error)")
                 continue
@@ -482,9 +487,10 @@ final class Server {
             if let c = req.titleClearance {
                 GroupGeometry.titleClearance = min(max(c, 0), Self.maxTitleClearance)
             }
-            if let m = req.cells, m.cellW > 0, m.cellH > 0 {
+            if let m = req.cells, m.cellW > 0, m.cellH > 0, !cellsReported || cells != m {
                 cells = m
                 cellsReported = true
+                scheduleSaveLocked()
             }
 
         case .paneCwd:
@@ -895,7 +901,8 @@ final class Server {
                        guard let proxy = pane as? RemotePane, let remote = proxy.remoteID else { return nil }
                        return SavedProxy(pane: proxy.id, remote: remote)
                    },
-                   resumes: panes.values.filter { $0.keptSince == nil }.compactMap(\.resume))
+                   resumes: panes.values.filter { $0.keptSince == nil }.compactMap(\.resume),
+                   cells: cellsReported ? cells : nil)
     }
 
     // makeGroupLocked's fallout, broadcast once the lock drops.
@@ -1106,6 +1113,7 @@ final class Server {
         if req.host != nil, req.hud == nil {
             reserved[id] = rect
         }
+        let grid = cells.terminalGrid(rect: rect, hud: req.hud)
         lock.unlock()
         var cwd = req.cwd ?? NSHomeDirectory()
         // A peer makes its own worktree, beside its own repo.
@@ -1125,13 +1133,13 @@ final class Server {
         meta.floating = req.hud != nil
         if let hostName = req.host {
             meta.host = hostName
-            createProxy(requester, req, meta: meta)
+            createProxy(requester, req, meta: meta, grid: grid)
             return
         }
         let pane = Pane(meta: meta, command: req.command)
         pane.keepOpen = req.keepOpen
         do {
-            try pane.spawn(cols: 80, rows: 24)
+            try pane.spawn(cols: grid.cols, rows: grid.rows)
         } catch {
             log("spawn failed: \(error)")
             _ = requester.send(tag: .errorReply,
@@ -1678,8 +1686,9 @@ final class Server {
                             title: nil, exited: false)
         meta.guestOf = owner
         let pane = Pane(meta: meta, command: req.command)
+        let grid = req.initialGrid ?? CellMetrics.fallback.terminalGrid(rect: req.rect)
         do {
-            try pane.spawn(cols: 80, rows: 24)
+            try pane.spawn(cols: grid.cols, rows: grid.rows)
         } catch {
             log("guest spawn failed: \(error)")
             _ = requester.conn.send(tag: .errorReply, json: ErrorReply(
@@ -1768,7 +1777,7 @@ final class Server {
 
     // The pane takes this layout's slot now; its pty is made on the peer, so
     // it is admitted once the peer answers.
-    private func createProxy(_ requester: Conn, _ req: CreatePane, meta: PaneMeta) {
+    private func createProxy(_ requester: Conn, _ req: CreatePane, meta: PaneMeta, grid: TerminalGrid) {
         let hostName = meta.host
         guard let link = peers.link(for: hostName), link.isUp else {
             release(meta.id)
@@ -1778,7 +1787,7 @@ final class Server {
         }
 
         let ask = CreatePane(rect: meta.rect, cwd: req.cwd, name: req.name, command: req.command,
-                             worktree: req.worktree)
+                             worktree: req.worktree, initialGrid: grid)
         link.create(ask) { [weak self] result in
             guard let self else { return }
 
@@ -1788,7 +1797,7 @@ final class Server {
                 _ = requester.send(tag: .errorReply, json: ErrorReply(
                     message: "\(hostName): \(why)", reqID: req.reqID))
             case .success(let guest):
-                let proxy = RemotePane(meta: meta, hostName: hostName, remoteID: guest.id)
+                let proxy = RemotePane(meta: meta, hostName: hostName, remoteID: guest.id, grid: grid)
                 proxy.meta.cwd = guest.cwd
                 lock.lock()
                 proxies[hostName, default: [:]][guest.id] = proxy
@@ -1844,7 +1853,8 @@ final class Server {
 
     // The guest is gone (peer restarted, or reaped): same slot, fresh shell.
     private func respawn(_ proxy: RemotePane, _ link: PeerLink) {
-        let ask = CreatePane(rect: proxy.meta.rect, cwd: proxy.meta.cwd, name: proxy.meta.name)
+        let ask = CreatePane(rect: proxy.meta.rect, cwd: proxy.meta.cwd, name: proxy.meta.name,
+                             initialGrid: proxy.size)
         link.create(ask) { [weak self] result in
             guard let self, case .success(let guest) = result else { return }
 

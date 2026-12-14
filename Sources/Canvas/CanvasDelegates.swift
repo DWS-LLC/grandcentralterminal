@@ -11,7 +11,7 @@ extension CanvasView: CanvasConnDelegate {
         withCanvas(owner) {
             let mappedPanes = panes.map { hub.inboundPane($0, owner: owner) }
             let mappedGroups = groups.map { hub.inboundGroup($0, owner: owner) }
-            hub.setLayoutPolicy(layoutPolicy(), owner: owner)
+            refreshCellMetrics(owner: owner, force: true)
             for meta in mappedPanes {
                 makePaneView(meta)
             }
@@ -493,8 +493,18 @@ extension CanvasView: CanvasConnDelegate {
 }
 
 extension CanvasView: GhosttyAppDelegate {
-    func surfaceResize(_ host: SurfaceHost, _ cols: UInt16, _ rows: UInt16) {
-        hub.resizePane(ResizePane(id: host.paneID, cols: cols, rows: rows))
+    func surfaceResize(_ host: SurfaceHost, _ cols: UInt16, _ rows: UInt16, initial: Bool) {
+        if initial {
+            hub.attachPane(AttachPane(id: host.paneID, cols: cols, rows: rows))
+        } else {
+            hub.resizePane(ResizePane(id: host.paneID, cols: cols, rows: rows))
+            scheduleRenderZoom()
+        }
+        if let owner = hub.owner(of: host.paneID) {
+            withCanvas(owner) {
+                if focusedID == host.paneID { refreshCellMetrics(owner: owner) }
+            }
+        }
         reportSize(host, cols: cols, rows: rows)
     }
 

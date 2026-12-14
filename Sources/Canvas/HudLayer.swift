@@ -60,14 +60,6 @@ final class HudLayer: NSView {
         return g
     }()
     private var hoverID: PaneID?
-    private var scrollOwner = ScrollOwner.none
-
-    // Who a scroll gesture belongs to, momentum tail included.
-    private enum ScrollOwner {
-        case none
-        case terminal(PaneID)
-        case chrome
-    }
 
     private enum Drag {
         case none
@@ -142,7 +134,6 @@ final class HudLayer: NSView {
         pane.removeFromSuperview()
         if focusedID == id { focusedID = nil }
         if hoverID == id { hoverID = nil }
-        if case .terminal(let owner) = scrollOwner, owner == id { scrollOwner = .none }
         drag = .none
         return pane
     }
@@ -342,7 +333,7 @@ final class HudLayer: NSView {
         return .taken
     }
 
-    // MARK: Hover and wheel
+    // MARK: Hover
 
     func mouseMoved(at p: CGPoint, mods: ghostty_input_mods_e) -> HudClaim {
         let hovered = pane(at: p)
@@ -359,47 +350,6 @@ final class HudLayer: NSView {
         h.host?.mousePos(x: local.x, y: local.y, mods: mods)
         h.setControlHover(h.controlHover(at: p, camera: Self.scale))
         return .taken
-    }
-
-    // A gesture's first event picks its owner and the momentum tail keeps
-    // it: a flick that began on a HUD never coasts into the camera.
-    func scroll(_ event: NSEvent, at p: CGPoint) -> HudClaim {
-        let momentum = event.momentumPhase != []
-        if !momentum, event.phase.contains(.began) || event.phase == [] {
-            scrollOwner = Self.scrollOwner(of: pane(at: p), at: p)
-        }
-        defer {
-            let wheel = !momentum && event.phase == []
-            if wheel || event.momentumPhase.contains(.ended)
-                || event.momentumPhase.contains(.cancelled) {
-                scrollOwner = .none
-            }
-        }
-
-        switch scrollOwner {
-        case .none:
-            return .ignored
-        case .chrome:
-            // Over a HUD's chrome nothing scrolls, and nothing beneath it does.
-            return .taken
-        case .terminal(let id):
-            guard let pane = panes[id] else { return .taken }
-
-            scrollTerminal(pane, event)
-            return .taken
-        }
-    }
-
-    private static func scrollOwner(of pane: PaneView?, at p: CGPoint) -> ScrollOwner {
-        guard let pane else { return .none }
-
-        return pane.surfaceContains(p) ? .terminal(pane.id) : .chrome
-    }
-
-    private func scrollTerminal(_ pane: PaneView, _ event: NSEvent) {
-        let m = event.hasPreciseScrollingDeltas ? 2.0 : 1.0
-        pane.host?.mouseScroll(x: event.scrollingDeltaX * m, y: event.scrollingDeltaY * m,
-                               mods: GhosttyScrollMods(event))
     }
 
     // MARK: Helpers
