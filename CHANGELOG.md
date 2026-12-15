@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.31.0
+
+### Workspace layout
+
+- **Compact Workspace** (`⌘⇧A`) arranges the focused pane’s group or related terminals while keeping the focused pane, camera, and pane sizes in place. The previous cable tree layout is still available under **Arrange → Relation**.
+- Drag a pane into position or choose **Keep Position in Workspace** from its title bar menu to keep it there during compaction. **Arrange → Explain Workspace…** shows which panes GCT grouped together and why.
+
+### Terminal sizing and graphics
+
+- New programs start with the actual terminal rows and columns, measured from the configured font and padding. Camera zoom keeps the terminal grid stable.
+- The native canvas reports pixel dimensions for Kitty image previews. New panes set `TERM_PROGRAM=GrandCentralTerminal-libghostty` so apps such as Codex can detect graphics support. Scripts that check for GCT can use `GCT_PANE_ID`.
+
+### Fixes
+
+- Switching monitors, changing resolution, or unlocking the screen now refreshes the terminal display and mouse coordinates together. Expanded panes follow the available screen space and restore their original layout when you exit with `⌘Z`.
+- Clicks and scrolling follow the visible pane after camera movement. GCT clears interrupted mouse presses and trackpad gestures when the screen locks.
+- Reopening GCT restores mouse reporting and the alternate screen even after a long-running session fills its 8 MiB scrollback buffer. This fixes unresponsive clicks and scrolling in existing Codex panes.
+
+### Upgrade note
+
+The scrollback fix requires the updated `gctd`. Quitting the canvas with `⌘Q` leaves the daemon running. Save your work before restarting the daemon, as that ends running terminal processes.
+
 ## v0.30.0
 
 ### Added
