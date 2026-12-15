@@ -21,10 +21,13 @@ final class Coalescer {
     func schedule() {
         guard !pending else { return }
         pending = true
-        DispatchQueue.main.async { [weak self] in
-            self?.pending = false
-            self?.work()
-        }
+        DispatchQueue.main.async { [weak self] in self?.flush() }
+    }
+
+    func flush() {
+        guard pending else { return }
+        pending = false
+        work()
     }
 }
 

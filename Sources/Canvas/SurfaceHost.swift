@@ -23,12 +23,13 @@ final class SurfaceHost: @unchecked Sendable {
     private var contentSize = CGSize.zero
     private(set) var zoom = 1.0
     private weak var hostView: NSView?
+    private var refreshPointer = false
     // Last occlusion state from the canvas; zoom re-renders hide and restore it.
     private var visible = true
     private let lock = NSLock()
     // Grid last reported to the daemon. The first committed grid attaches
     // the pane. Subsequent changes resize the PTY.
-    private var reportedGrid: (cols: UInt16, rows: UInt16)?
+    private(set) var reportedGrid: TerminalGrid?
     // Serial queue contract: ghostty_surface_write_output must be
     // serialized per surface. All feeds go through here.
     private let feedQueue = DispatchQueue(label: "gct.surface.feed")
@@ -102,10 +103,31 @@ final class SurfaceHost: @unchecked Sendable {
     // size. Size at the display scale first, then let renderZoom sharpen it.
     func resize(points: CGSize, backing: Double) {
         assert(Thread.isMainThread)
+        // A temporarily absent display or empty view isn't a 1x1 terminal.
+        guard points.width > 0, points.height > 0, backing >= 1 else { return }
         guard contentSize != points || backingScale != backing else { return }
         contentSize = points
         backingScale = backing
         useNativeScale()
+    }
+
+    // AppKit can reset the hosted layer even when the view size and backing
+    // scale are unchanged. The Metal drawable uses layer.contentsScale and
+    // mouse reporting uses Ghostty's content scale. Keep both at the last
+    // successful raster scale, including any grid-preserving zoom nudge.
+    func refreshDisplay() {
+        assert(Thread.isMainThread)
+        guard let s = surfaceIfOpen(), let view = hostView, backingScale > 0 else { return }
+        if let number = view.window?.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+            ghostty_surface_set_display_id(s, number.uint32Value)
+        }
+        // The cached request can still match the view while the surface is
+        // stale. Ghostty skips unchanged DPI and pixel sizes internally.
+        apply(scale: scale, points: contentSize)
+        refreshPointer = true
+        guard visible else { return }
+        ghostty_surface_refresh(s)
+        view.layer?.setNeedsDisplay()
     }
 
     private func useNativeScale() {
@@ -137,23 +159,26 @@ final class SurfaceHost: @unchecked Sendable {
     // resizes on its IO thread. Don't replay output into its startup grid
     // or let an obsolete callback resize the PTY ahead of the emulator.
     private func reportIfMoved(_ cols: UInt16, _ rows: UInt16) {
-        guard let g = grid(), g.cols == cols, g.rows == rows,
-              reportedGrid?.cols != cols || reportedGrid?.rows != rows else { return }
-        // A font action handled inside Ghostty can also change the grid.
-        // Normalize that resize before sending a SIGWINCH at camera scale.
-        if zoom != 1, reportedGrid != nil {
-            useNativeScale()
+        guard let g = grid(), g.cols == cols, g.rows == rows else { return }
+        // Zoom re-rasterizes the same cells. Only report native pixels,
+        // including a display scale change that kept the grid dimensions.
+        if zoom != 1 {
+            if reportedGrid?.cols != cols || reportedGrid?.rows != rows {
+                useNativeScale()
+            }
             return
         }
+        guard g != reportedGrid else { return }
         let initial = reportedGrid == nil
-        reportedGrid = (cols, rows)
-        delegate?.surfaceResize(self, cols, rows, initial: initial)
+        reportedGrid = g
+        delegate?.surfaceResize(self, g, initial: initial)
     }
 
-    private func grid() -> (cols: UInt16, rows: UInt16)? {
+    private func grid() -> TerminalGrid? {
         guard let s = surfaceIfOpen() else { return nil }
         let size = ghostty_surface_size(s)
-        return (size.columns, size.rows)
+        return TerminalGrid(cols: size.columns, rows: size.rows,
+                            cellPixels: CellPixels(width: size.cell_width_px, height: size.cell_height_px))
     }
 
     // Content scales tried around the ideal one, in order (fractions).
@@ -174,6 +199,9 @@ final class SurfaceHost: @unchecked Sendable {
         assert(Thread.isMainThread)
         guard let s = surfaceIfOpen(), let target = grid(),
               points == contentSize, base == backingScale else { return .gridUnstable }
+        // Give a pending native resize its IO callback first. A display
+        // change can alter only the pixel metrics, leaving cols/rows equal.
+        if self.zoom == 1, target != reportedGrid { return .gridUnstable }
 
         // No flashing: while probing, the renderer is told it is hidden so
         // it draws nothing mid-probe (its mailbox applies font + size in
@@ -237,10 +265,8 @@ final class SurfaceHost: @unchecked Sendable {
     private func apply(scale sc: Double, points: CGSize) {
         guard let s = surfaceIfOpen() else { return }
         hostView?.layer?.contentsScale = sc
-        if scale != sc {
-            scale = sc
-            ghostty_surface_set_content_scale(s, sc, sc)
-        }
+        scale = sc
+        ghostty_surface_set_content_scale(s, sc, sc)
         ghostty_surface_set_size(s, UInt32(max(1, points.width * sc)),
                                  UInt32(max(1, points.height * sc)))
     }
@@ -336,6 +362,13 @@ final class SurfaceHost: @unchecked Sendable {
     func mousePos(x: Double, y: Double, mods: ghostty_input_mods_e) {
         assert(Thread.isMainThread)
         guard let s = surfaceIfOpen() else { return }
+        // A lock shortcut can lose its modifier release. Ghostty ignores
+        // motion at the previous pixel, including its new modifiers. Leave
+        // the viewport once so the first wheel uses the current event.
+        if refreshPointer {
+            refreshPointer = false
+            ghostty_surface_mouse_pos(s, -1, -1, mods)
+        }
         ghostty_surface_mouse_pos(s, x, y, mods)
     }
 

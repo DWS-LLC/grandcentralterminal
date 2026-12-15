@@ -51,7 +51,7 @@ final class RemotePane: Pane {
 
     // No pty here: nothing to spawn, no reader thread. The peer link feeds
     // the server, and a link that is down simply drops input.
-    override func spawn(cols: UInt16, rows: UInt16) throws {}
+    override func spawn(grid: TerminalGrid) throws {}
 
     override func startIO(_ onOutput: @escaping (Pane, Data) -> Void,
                           _ onEOF: @escaping (Pane) -> Void) {}
@@ -62,14 +62,15 @@ final class RemotePane: Pane {
         link.input(id, data)
     }
 
-    override func resize(cols: UInt16, rows: UInt16) {
+    override func resize(grid next: TerminalGrid) {
         routeLock.lock()
-        grid = TerminalGrid(cols: cols, rows: rows)
+        let size = TerminalGrid(cols: next.cols, rows: next.rows, cellPixels: next.cellPixels ?? grid.cellPixels)
+        grid = size
         routeLock.unlock()
 
         guard let (link, id) = route() else { return }
 
-        link.resize(id, cols: cols, rows: rows)
+        link.resize(id, grid: size)
     }
 
     // The file lives where the pty does: hand the request to that daemon,

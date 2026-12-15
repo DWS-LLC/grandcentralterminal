@@ -61,6 +61,16 @@ final class TerminalInputTests: XCTestCase {
 
         XCTAssertEqual(ghostty_surface_size(surface).columns, 100)
         XCTAssertEqual(ghostty_surface_size(surface).rows, 37)
+        let pixels = try XCTUnwrap(cells.cellPixels)
+        let startup = cells.terminalGrid(rect: meta.rect)
+        waitUntil { host.reportedGrid == startup }
+        XCTAssertEqual(startup.pixelWidth, 100 * pixels.width)
+        XCTAssertEqual(startup.pixelHeight, 37 * pixels.height)
+
+        // An actual Kitty graphics query must make the round trip through
+        // the same external backend that carries terminal input.
+        host.feed(Data("\u{1b}_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\u{1b}\\".utf8))
+        waitUntil { reports.contains("\u{1b}_Gi=31;OK\u{1b}\\") }
         host.feed(Data("\u{1b}[?1049h\u{1b}[?1002h\u{1b}[?1006h".utf8))
         waitUntil { ghostty_surface_mouse_captured(surface) }
 
@@ -88,11 +98,15 @@ final class TerminalInputTests: XCTestCase {
         XCTAssertEqual(clicks.first?.dropLast(), clicks.last?.dropLast())
 
         for (zoom, cols, rows) in [(0.63, 120, 45), (1.33, 100, 37), (2.0, 80, 24)] {
+            let before = host.reportedGrid
             pane.syncRenderZoom(camera: zoom)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+            XCTAssertEqual(host.reportedGrid, before)
             let size = cells.frame(cols: cols, rows: rows)
             pane.setRect(NSRect(x: 140, y: 110, width: size.w, height: size.h), notifySurface: true)
             XCTAssertEqual(Int(ghostty_surface_size(surface).columns), cols)
             XCTAssertEqual(Int(ghostty_surface_size(surface).rows), rows)
+            waitUntil { host.reportedGrid == cells.terminalGrid(rect: pane.meta.rect) }
         }
 
         var floating = pane.meta

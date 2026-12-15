@@ -493,19 +493,19 @@ extension CanvasView: CanvasConnDelegate {
 }
 
 extension CanvasView: GhosttyAppDelegate {
-    func surfaceResize(_ host: SurfaceHost, _ cols: UInt16, _ rows: UInt16, initial: Bool) {
+    func surfaceResize(_ host: SurfaceHost, _ grid: TerminalGrid, initial: Bool) {
         if initial {
-            hub.attachPane(AttachPane(id: host.paneID, cols: cols, rows: rows))
+            hub.attachPane(AttachPane(id: host.paneID, grid: grid))
         } else {
-            hub.resizePane(ResizePane(id: host.paneID, cols: cols, rows: rows))
-            scheduleRenderZoom()
+            hub.resizePane(ResizePane(id: host.paneID, grid: grid))
         }
+        scheduleRenderZoom()
         if let owner = hub.owner(of: host.paneID) {
             withCanvas(owner) {
                 if focusedID == host.paneID { refreshCellMetrics(owner: owner) }
             }
         }
-        reportSize(host, cols: cols, rows: rows)
+        reportSize(host, cols: grid.cols, rows: grid.rows)
     }
 
     func surfaceClose(_ host: SurfaceHost, confirmed: Bool) {

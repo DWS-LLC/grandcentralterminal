@@ -215,12 +215,16 @@ final class HostHub {
 
     func attachPane(_ req: AttachPane) {
         guard let (c, remote) = remotePane(req.id) else { return }
-        c.attachPane(AttachPane(id: remote, cols: req.cols, rows: req.rows))
+        var out = req
+        out.id = remote
+        c.attachPane(out)
     }
 
     func resizePane(_ req: ResizePane) {
         guard let (c, remote) = remotePane(req.id) else { return }
-        c.resizePane(ResizePane(id: remote, cols: req.cols, rows: req.rows))
+        var out = req
+        out.id = remote
+        c.resizePane(out)
     }
 
     func closePane(_ id: PaneID) {

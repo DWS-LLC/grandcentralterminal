@@ -129,11 +129,22 @@ class Pane {
         return [shell, "-l"]
     }
 
+    // Set at spawn, then updated under the server lock. A browser or
+    // older client attaching with just cols/rows mustn't erase the pixels.
+    private var cellPixels: CellPixels?
+
+    private func windowSize(_ grid: TerminalGrid) -> winsize {
+        if let pixels = grid.cellPixels { cellPixels = pixels }
+        let size = TerminalGrid(cols: grid.cols, rows: grid.rows, cellPixels: cellPixels)
+        return winsize(ws_row: size.rows, ws_col: size.cols,
+                       ws_xpixel: size.pixelWidth, ws_ypixel: size.pixelHeight)
+    }
+
     // Spawn the shell on a fresh PTY seeded with the current meta.
     // The child is ptyexec: it takes the session, grabs the controlling
     // terminal, and execs the shell. Without the ctty, TIOCSWINSZ's
     // SIGWINCH and tty signals (^C, ^Z, job control) never reach children.
-    func spawn(cols: UInt16, rows: UInt16) throws {
+    func spawn(grid: TerminalGrid) throws {
         // Program Resume: a new token per spawn, from the system's secure
         // generator. Root runs no protocol (a restricted child could then
         // register a command that runs as root), so no token at all.
@@ -165,7 +176,7 @@ class Pane {
         let slave = open(slavePath, O_RDWR | O_NOCTTY | O_CLOEXEC)
         guard slave >= 0 else { throw SpawnError(code: errno) }
         defer { close(slave) }
-        var ws = winsize(ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0)
+        var ws = windowSize(grid)
 #if os(Linux)
         let sized = ioctl(slave, UInt(TIOCSWINSZ), &ws)
         var actions = posix_spawn_file_actions_t()
@@ -256,7 +267,9 @@ class Pane {
         if env["FORCE_COLOR"] == "0" { env.removeValue(forKey: "FORCE_COLOR") }
         env["TERM"] = "xterm-256color"
         env["COLORTERM"] = "truecolor"
-        env["TERM_PROGRAM"] = "GrandCentralTerminal"
+        // Codex checks TERM_PROGRAM for "ghostty" to enable Kitty images.
+        // Identify both the app and renderer without requiring new terminfo.
+        env["TERM_PROGRAM"] = "GrandCentralTerminal-libghostty"
         // Agent/harness hooks: GCT_PANE_ID lets a shell know which pane it
         // is (for `gctd dump $GCT_PANE_ID` self-inspection); GCT_SOCK
         // points gctd's own CLI at this daemon (test/bench isolation
@@ -376,8 +389,8 @@ class Pane {
         }
     }
 
-    func resize(cols: UInt16, rows: UInt16) {
-        var ws = winsize(ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0)
+    func resize(grid: TerminalGrid) {
+        var ws = windowSize(grid)
 #if os(Linux)
         _ = ioctl(masterFD, UInt(TIOCSWINSZ), &ws)
 #else

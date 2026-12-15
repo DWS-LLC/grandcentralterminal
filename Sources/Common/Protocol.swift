@@ -349,21 +349,28 @@ public struct CreatePane: Codable, Sendable {
     }
 }
 
-public struct AttachPane: Codable, Sendable {
+// Both messages describe the same PTY size. Keep cols and rows at the
+// top level for older daemons and the browser client.
+public typealias AttachPane = PaneSize
+public typealias ResizePane = PaneSize
+
+public struct PaneSize: Codable, Sendable {
     public var id: PaneID
     public var cols: UInt16
     public var rows: UInt16
+    public var cellPixels: CellPixels?
+
     public init(id: PaneID, cols: UInt16, rows: UInt16) {
         self.id = id; self.cols = cols; self.rows = rows
     }
-}
 
-public struct ResizePane: Codable, Sendable {
-    public var id: PaneID
-    public var cols: UInt16
-    public var rows: UInt16
-    public init(id: PaneID, cols: UInt16, rows: UInt16) {
-        self.id = id; self.cols = cols; self.rows = rows
+    public init(id: PaneID, grid: TerminalGrid) {
+        self.init(id: id, cols: grid.cols, rows: grid.rows)
+        cellPixels = grid.cellPixels
+    }
+
+    public var grid: TerminalGrid {
+        TerminalGrid(cols: cols, rows: rows, cellPixels: cellPixels)
     }
 }
 

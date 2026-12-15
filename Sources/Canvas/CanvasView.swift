@@ -37,7 +37,7 @@ final class CanvasView: NSView {
     // so a fit never lands content in the faded band. A top bar covers
     // the fade, so those two share the strip. Screen points.
     private var viewportSize: CGSize {
-        var size = window?.frame.size ?? bounds.size
+        var size = bounds.size
         let fade = topFadeHeight
         guard statusBar?.superview != nil else {
             size.height -= fade
@@ -198,6 +198,8 @@ final class CanvasView: NSView {
     let cableView = CableView()
     let cableMemo = CableMemo()
     lazy var autoNameRefresh = Coalescer { [weak self] in self?.refreshAutoNames() }
+    var fitWindowToScreen: (() -> Void)?
+    private lazy var displayRefresh = Coalescer { [weak self] in self?.refreshDisplay() }
 
     // Drag state machine.
     private enum Drag {
@@ -366,6 +368,7 @@ final class CanvasView: NSView {
         setupMotion()
         hud.floor = { [weak self] in self?.cells.floor ?? CellMetrics.fallback.floor }
         setupHud()
+        observeDisplayChanges()
     }
 
     func setup() {
@@ -383,21 +386,6 @@ final class CanvasView: NSView {
         if !hub.connectLocal(sockPath: CanvasPaths.sockPath, delegate: self) {
             reconnectLocal(after: 0)
         }
-        // Window state drives occlusion: miniaturize / un-hide changes
-        // which renderers need to run. Camera moves call refresh via
-        // applyCamera; creation refreshes in makePaneView.
-        NotificationCenter.default.addObserver(
-            forName: NSWindow.didMiniaturizeNotification, object: nil,
-            queue: .main) { [weak self] _ in self?.refreshOcclusion() }
-        NotificationCenter.default.addObserver(
-            forName: NSWindow.didDeminiaturizeNotification, object: nil,
-            queue: .main) { [weak self] _ in self?.refreshOcclusion() }
-        NotificationCenter.default.addObserver(
-            forName: NSApplication.didHideNotification, object: nil,
-            queue: .main) { [weak self] _ in self?.refreshOcclusion() }
-        NotificationCenter.default.addObserver(
-            forName: NSApplication.didUnhideNotification, object: nil,
-            queue: .main) { [weak self] _ in self?.refreshOcclusion() }
     }
 
     // Recompute the theme from config + ghostty and apply it everywhere.
@@ -469,15 +457,74 @@ final class CanvasView: NSView {
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        guard window != nil, ghosttyApp != nil else { return }
+        if ghosttyApp != nil { displayRefresh.schedule() }
+    }
+
+    // A screen move or unlock need not change the backing scale. AppKit
+    // also updates the window and its child layers in separate callbacks.
+    // Read the final geometry together on the next main-loop turn.
+    private func observeDisplayChanges() {
+        let center = NotificationCenter.default
+        let changed = #selector(displayChanged(_:))
+        for name in [NSWindow.didChangeScreenNotification, NSWindow.didResizeNotification,
+                     NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification,
+                     NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification] {
+            center.addObserver(self, selector: changed, name: name, object: window)
+        }
+        for name in [NSApplication.didChangeScreenParametersNotification,
+                     NSApplication.didBecomeActiveNotification,
+                     NSApplication.didHideNotification, NSApplication.didUnhideNotification] {
+            center.addObserver(self, selector: changed, name: name, object: nil)
+        }
+        let workspace = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.screensDidWakeNotification, NSWorkspace.didWakeNotification,
+                     NSWorkspace.sessionDidBecomeActiveNotification] {
+            workspace.addObserver(self, selector: changed, name: name, object: nil)
+        }
+        let interrupted = #selector(pointerInterrupted(_:))
+        center.addObserver(self, selector: interrupted, name: NSWindow.didResignKeyNotification, object: window)
+        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
+            workspace.addObserver(self, selector: interrupted, name: name, object: nil)
+        }
+    }
+
+    // The lock screen can consume the matching mouse-up. Release at the
+    // last terminal position before it changes, without firing a click action.
+    @objc private func pointerInterrupted(_ note: Notification) {
+        scrollGesture.cancel()
+        pendingClickFocus = nil
+        if case .surfaceClick(let id, let button) = drag {
+            viewedCanvas.panes[id]?.host?.mouseButton(GHOSTTY_MOUSE_RELEASE, button, GHOSTTY_MODS_NONE)
+            drag = .none
+        }
+        hud.cancelSurfacePress()
+    }
+
+    @objc private func displayChanged(_ note: Notification) {
+        displayRefresh.schedule()
+    }
+
+    func refreshDisplay() {
+        guard let window, ghosttyApp != nil else { return }
+        fitWindowToScreen?()
+        guard !bounds.isEmpty, window.backingScaleFactor >= 1 else { return }
+        scrollGesture.cancel()
         for owner in canvases.keys {
-            withCanvas(owner) {
-                refreshCellMetrics(owner: owner)
-                for pane in panes.values { pane.syncSurfaceSize() }
+            withCanvas(owner) { refreshCellMetrics(owner: owner) }
+        }
+        // Lay out the HUDs and any fullscreen pane before measuring their
+        // surfaces. The world transform must match manual input routing.
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+        applyCamera()
+        for canvas in canvases.values {
+            for pane in canvas.panes.values {
+                // A glide deliberately keeps the old grid until it lands.
+                if glide.target(of: pane.id) == nil { pane.syncSurfaceSize() }
+                pane.host?.refreshDisplay()
             }
         }
-        for pane in hud.all { pane.syncSurfaceSize() }
-        scheduleRenderZoom()
+        hud.refreshDisplay()
     }
 
     override var acceptsFirstResponder: Bool { true }
@@ -592,7 +639,11 @@ final class CanvasView: NSView {
         super.layout()
         syncFill()
         layoutStatusBar()
+        guard !bounds.isEmpty else { return }
         hud.relayout()
+        if let id = zoomSavedPane, let pane = viewedCanvas.panes[id] {
+            fitZoomedPane(pane)
+        }
     }
 
     // MARK: Window snapping (helpers; drag call sites below)
@@ -623,7 +674,8 @@ final class CanvasView: NSView {
         let measured = ghosttyApp?.gridMetrics(scale: scale, fontSize: inheritedFontSize).map { m in
             CellMetrics(cellW: m.cell.width, cellH: m.cell.height,
                         chromeW: bw * 2 + m.padding.width,
-                        chromeH: PaneView.titleBarHeight + bw + m.padding.height)
+                        chromeH: PaneView.titleBarHeight + bw + m.padding.height,
+                        cellPixels: m.pixels)
         }
         guard force || cur.cells != measured else { return }
         cur.cells = measured
@@ -1093,8 +1145,8 @@ final class CanvasView: NSView {
         // Preserve the hit cell while a press or selection is in progress.
         if case .surfaceClick = drag { return }
         for pane in panes.values {
-            let origin = camera.worldToScreen(worldFrame(pane).origin)
-            let size = worldFrame(pane).size
+            let origin = camera.worldToScreen(pane.frame.origin)
+            let size = pane.frame.size
                 .applying(CGAffineTransform(scaleX: camera.scale, y: camera.scale))
             guard bounds.intersects(NSRect(origin: origin, size: size)) else { continue }
 
@@ -1125,7 +1177,8 @@ final class CanvasView: NSView {
         // present, so pause every DisplayLink. VT keeps flowing; the
         // ring replays on show. Without this, doom-hidden burns GPU on
         // a window nobody can see.
-        let windowVisible = (window?.isVisible ?? false) && !(window?.isMiniaturized ?? false)
+        let windowVisible = window?.isVisible == true && window?.isMiniaturized == false
+            && window?.occlusionState.contains(.visible) == true
         let viewBounds = bounds
         backgroundShader?.isPaused = !windowVisible
         hud.refreshOcclusion(windowVisible: windowVisible)
@@ -1146,7 +1199,10 @@ final class CanvasView: NSView {
     }
 
     private func viewPoint(_ event: NSEvent) -> CGPoint {
-        convert(event.locationInWindow, from: nil)
+        // A click or wheel tick can already be waiting on the event queue
+        // when the display notification schedules its main-thread update.
+        displayRefresh.flush()
+        return convert(event.locationInWindow, from: nil)
     }
 
     private func worldPoint(_ event: NSEvent) -> CGPoint {
@@ -3459,8 +3515,12 @@ final class CanvasView: NSView {
             self.anyPane(id)?.programStatus = self.programStatus.summary(for: id)
         }
         pane.install(host: host)
+        // Take the backing scale from the pane's actual window, which can
+        // differ from NSScreen.main when the canvas is in the background.
+        if meta.hud == nil { worldView.addSubview(pane) }
         // The first matching IO resize callback attaches at this grid.
         pane.syncSurfaceSize()
+        host.refreshDisplay()
         // Reports may have landed before this view existed (attach/restore).
         pane.programStatus = programStatus.summary(for: meta.id)
         if meta.hud != nil {
@@ -3469,7 +3529,6 @@ final class CanvasView: NSView {
         }
         panes[meta.id] = pane
         zOrder.append(meta.id)
-        worldView.addSubview(pane)
         // Created or restored under the floor (gctd open size=120,30).
         floorPane(meta.id)
         if cur !== viewedCanvas {
@@ -3801,7 +3860,7 @@ final class CanvasView: NSView {
     // Toggling restores the saved frame + camera. Wheel/pinch/pan hold
     // while zoomed; a focus move elsewhere exits (restores, then moves).
     func toggleZoomPane() {
-        guard let id = focusedID, let pane = panes[id] else { return }
+        guard let id = focusedID, panes[id] != nil else { return }
         if zoomSavedPane == id {
             exitZoomRestore()
         } else {
@@ -3811,6 +3870,8 @@ final class CanvasView: NSView {
     }
     private func enterZoomFullscreen(_ id: PaneID) {
         guard let pane = panes[id] else { return }
+        cancelCameraAnim()
+        glide.finish()
         zoomSavedFrame = pane.frame
         zoomSavedCam = camera
         zoomSavedPane = id
@@ -3819,21 +3880,22 @@ final class CanvasView: NSView {
         // the PTY + re-renders the grid sharp at full size.
         camera = Camera(offset: .zero, scale: 1.0)
         applyCamera()
-        // Clear of a bottom bar (y-up: origin sits above it); a top bar
-        // is already excluded by viewportSize at origin 0.
-        let barH = statusBar?.superview != nil ? statusBar?.barHeight ?? 0 : 0
-        let originY = GCTConfig.current.statusbarPosition == .bottom ? barH : 0
-        var r = NSRect(origin: CGPoint(x: 0, y: originY), size: viewportSize)
-        r = freeRect(in: r, for: r.size, kind: .zoom)
         // Drop any vector-zoom scale first (grid held): the reflow below
         // would otherwise run at camera-zoom scale, e.g. cols / 2 at 2x.
         pane.syncRenderZoom(camera: 1)
-        pane.setZoomFrame(r)
+        fitZoomedPane(pane)
         pane.isZoomed = true
         bringToFront(id)
         refreshOcclusion()
         // Local-only: the daemon keeps the real rect so a crash or second
         // client never sees (or saves) the fullscreen frame.
+    }
+
+    private func fitZoomedPane(_ pane: PaneView) {
+        let area = fitViewport
+        guard !area.isEmpty else { return }
+        let rect = freeRect(in: area, for: area.size, kind: .zoom)
+        if pane.frame != rect { pane.setZoomFrame(rect) }
     }
     // Restore the saved frame + camera. Returns false when not zoomed.
     @discardableResult

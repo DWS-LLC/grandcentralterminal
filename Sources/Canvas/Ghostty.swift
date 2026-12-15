@@ -5,8 +5,8 @@ import CGhostty
 import Common
 
 protocol GhosttyAppDelegate: AnyObject {
-    // Terminal grid changed (cols/rows) — forward to daemon TIOCSWINSZ.
-    func surfaceResize(_ host: SurfaceHost, _ cols: UInt16, _ rows: UInt16, initial: Bool)
+    // Terminal grid changed — forward to daemon TIOCSWINSZ.
+    func surfaceResize(_ host: SurfaceHost, _ grid: TerminalGrid, initial: Bool)
     // Terminal wants its pane closed (shell exited or close request).
     func surfaceClose(_ host: SurfaceHost, confirmed: Bool)
     // Program title (OSC 0/2).
@@ -64,7 +64,7 @@ final class GhosttyApp: @unchecked Sendable {
 
     // Measure at the screen backing scale, even when the focused pane is
     // rasterized at a different camera zoom. No live surface is required.
-    func gridMetrics(scale: Double, fontSize: Float) -> (cell: CGSize, padding: CGSize)? {
+    func gridMetrics(scale: Double, fontSize: Float) -> (cell: CGSize, padding: CGSize, pixels: CellPixels)? {
         guard let app, scale > 0 else { return nil }
         if scale != measuredScale {
             measuredScale = scale
@@ -76,9 +76,11 @@ final class GhosttyApp: @unchecked Sendable {
                   m.cell_width_px > 0, m.cell_height_px > 0 else { return nil }
             measurements[fontSize] = m
         }
-        guard let m = measurements[fontSize] else { return nil }
+        guard let m = measurements[fontSize],
+              let pixels = CellPixels(width: m.cell_width_px, height: m.cell_height_px) else { return nil }
         return (CGSize(width: Double(m.cell_width_px) / scale, height: Double(m.cell_height_px) / scale),
-                CGSize(width: Double(m.padding_x_px) / scale, height: Double(m.padding_y_px) / scale))
+                CGSize(width: Double(m.padding_x_px) / scale, height: Double(m.padding_y_px) / scale),
+                pixels)
     }
 
     init(delegate: any GhosttyAppDelegate, loadUserConfig: Bool = true) {

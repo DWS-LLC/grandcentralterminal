@@ -127,12 +127,12 @@ final class PeerLink: @unchecked Sendable {
         }
     }
 
-    func attach(_ id: PaneID, cols: UInt16, rows: UInt16) {
-        send(.attachPane, AttachPane(id: id, cols: cols, rows: rows))
+    func attach(_ id: PaneID, grid: TerminalGrid) {
+        send(.attachPane, AttachPane(id: id, grid: grid))
     }
 
-    func resize(_ id: PaneID, cols: UInt16, rows: UInt16) {
-        send(.resizePane, ResizePane(id: id, cols: cols, rows: rows))
+    func resize(_ id: PaneID, grid: TerminalGrid) {
+        send(.resizePane, ResizePane(id: id, grid: grid))
     }
 
     func close(_ id: PaneID) {

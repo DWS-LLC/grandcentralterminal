@@ -15,16 +15,35 @@
 
 import Foundation
 
-// A PTY's winsize is two nonzero unsigned shorts. A peer hosting the PTY
-// needs the grid from the canvas that placed it, even with a different font.
+// Native cell pixels, independent of camera zoom. Layout uses points, but
+// image clients divide the PTY's pixel dimensions by its columns and rows.
+public struct CellPixels: Codable, Equatable, Sendable {
+    public let width: UInt16
+    public let height: UInt16
+
+    public init?(width: UInt32, height: UInt32) {
+        guard width > 0, height > 0 else { return nil }
+        self.width = UInt16(clamping: width)
+        self.height = UInt16(clamping: height)
+    }
+}
+
+// A peer hosting the PTY needs the grid from the canvas that placed it,
+// even with a different font. Older clients send just columns and rows.
 public struct TerminalGrid: Codable, Equatable, Sendable {
     public let cols: UInt16
     public let rows: UInt16
+    public let cellPixels: CellPixels?
 
-    public init(cols: UInt16, rows: UInt16) {
+    public init(cols: UInt16, rows: UInt16, cellPixels: CellPixels? = nil) {
         self.cols = max(1, cols)
         self.rows = max(1, rows)
+        self.cellPixels = cellPixels
     }
+
+    // winsize uses unsigned shorts for pixels too. Zero means unknown.
+    public var pixelWidth: UInt16 { UInt16(clamping: UInt32(cols) * UInt32(cellPixels?.width ?? 0)) }
+    public var pixelHeight: UInt16 { UInt16(clamping: UInt32(rows) * UInt32(cellPixels?.height ?? 0)) }
 }
 
 public struct CellMetrics: Codable, Sendable, Equatable {
@@ -32,6 +51,7 @@ public struct CellMetrics: Codable, Sendable, Equatable {
     public var cellH: Double
     public var chromeW: Double
     public var chromeH: Double
+    public var cellPixels: CellPixels?
 
     // No pane, HUDs included, is smaller than this many cells.
     public static let minCols = 20
@@ -40,9 +60,11 @@ public struct CellMetrics: Codable, Sendable, Equatable {
     // Before any canvas reports: the default font and theme, roughly.
     public static let fallback = CellMetrics(cellW: 8, cellH: 17, chromeW: 8, chromeH: 39)
 
-    public init(cellW: Double, cellH: Double, chromeW: Double, chromeH: Double) {
+    public init(cellW: Double, cellH: Double, chromeW: Double, chromeH: Double,
+                cellPixels: CellPixels? = nil) {
         self.cellW = cellW; self.cellH = cellH
         self.chromeW = chromeW; self.chromeH = chromeH
+        self.cellPixels = cellPixels
     }
 
     public func frame(cols: Int, rows: Int) -> Extent {
@@ -61,7 +83,7 @@ public struct CellMetrics: Codable, Sendable, Equatable {
         let size = Extent(w: hud?.w ?? rect.w, h: hud?.h ?? rect.h)
         let g = grid(of: size)
         return TerminalGrid(cols: UInt16(max(Self.minCols, g.cols)),
-                            rows: UInt16(max(Self.minRows, g.rows)))
+                            rows: UInt16(max(Self.minRows, g.rows)), cellPixels: cellPixels)
     }
 
     public var floor: Extent { frame(cols: Self.minCols, rows: Self.minRows) }

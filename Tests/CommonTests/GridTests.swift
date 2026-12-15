@@ -16,11 +16,41 @@ final class GridTests: XCTestCase {
         XCTAssertEqual(metrics.terminalGrid(rect: rect, hud: hud), TerminalGrid(cols: 40, rows: 20))
     }
 
+    func testImagePixelsUseWholeNativeCellsWithoutChrome() throws {
+        let pixels = try XCTUnwrap(CellPixels(width: 19, height: 40))
+        let cells = CellMetrics(cellW: 9.5, cellH: 20, chromeW: 24, chromeH: 51, cellPixels: pixels)
+        let rect = Rect(x: 0, y: 0, w: 978, h: 800)
+        let grid = cells.terminalGrid(rect: rect)
+        XCTAssertEqual(grid.pixelWidth, 1900)
+        XCTAssertEqual(grid.pixelHeight, 1480)
+        let hud = cells.terminalGrid(rect: rect, hud: HudPlacement(corner: .topRight, w: 404, h: 100))
+        XCTAssertEqual(hud.pixelWidth, 760)
+        XCTAssertEqual(hud.pixelHeight, 800)
+
+        let large = TerminalGrid(cols: .max, rows: .max, cellPixels: pixels)
+        XCTAssertEqual(large.pixelWidth, .max)
+        XCTAssertEqual(large.pixelHeight, .max)
+    }
+
+    func testAttachAndResizePreservePixelsAndReadOldMessages() throws {
+        let id = PaneID()
+        let grid = TerminalGrid(cols: 90, rows: 25, cellPixels: CellPixels(width: 17, height: 32))
+        let data = try JSONEncoder().encode(AttachPane(id: id, grid: grid))
+        let decoded = try JSONDecoder().decode(ResizePane.self, from: data)
+        XCTAssertEqual(decoded.id, id)
+        XCTAssertEqual(decoded.grid, grid)
+        let old = Data(#"{"id":"\#(id)","cols":90,"rows":25}"#.utf8)
+        let legacy = try JSONDecoder().decode(AttachPane.self, from: old)
+        XCTAssertEqual(legacy.grid, TerminalGrid(cols: 90, rows: 25))
+        XCTAssertEqual(legacy.grid.pixelWidth, 0)
+        XCTAssertEqual(legacy.grid.pixelHeight, 0)
+    }
+
     func testPeerGridIsOptionalForOlderClients() throws {
         var request = CreatePane(rect: Rect(x: 0, y: 0, w: 808, h: 839))
         let old = try JSONEncoder().encode(request)
         XCTAssertNil(try JSONDecoder().decode(CreatePane.self, from: old).initialGrid)
-        request.initialGrid = TerminalGrid(cols: 100, rows: 50)
+        request.initialGrid = TerminalGrid(cols: 100, rows: 50, cellPixels: CellPixels(width: 18, height: 32))
         let data = try JSONEncoder().encode(request)
         XCTAssertEqual(try JSONDecoder().decode(CreatePane.self, from: data).initialGrid, request.initialGrid)
     }

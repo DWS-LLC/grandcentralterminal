@@ -21,6 +21,8 @@ zooms to fit it (both configurable).
 re-renders vector-crisp, never a raster upscale. A `⤢` marker and accent
 chrome show while zoomed. The toggle restores frame and camera; focus moves,
 `⌘0`, titlebar/resize grabs, and double-tap exit; pan, wheel, and pinch hold.
+The expanded pane follows the available space when you change monitors or
+resolution. Leaving fullscreen restores the original pane and camera.
 
 ## Panes
 
@@ -163,7 +165,10 @@ The daemon (`gctd`) persists layout and groups to
 `~/Library/Application Support/Grand Central Terminal/state.json`. On daemon
 restart it respawns shells in their recorded cwd and rects and restores groups
 (members pruned to live panes). Scrollback lives with the daemon (8 MiB ring
-per pane) and replays on attach.
+per pane) and replays on attach. The daemon remembers the alternate screen and
+mouse settings that were active at the start of that history. Clicks and
+scrolling keep working after you reopen GCT even if a long-running program's
+initial setup has scrolled out of the buffer.
 
 Programs can ask to come back after a restart with the Program Resume
 Protocol (OSC 7577, [spec](https://www.superlogical.com/rex/docs/build/program-resume)).
@@ -197,3 +202,9 @@ and `LANG=en_US.UTF-8` (GUI-launched daemons inherit launchd's sparse env,
 which turns htop monochrome) and strips `NO_COLOR`, because panes are new
 terminals and should color. `GCT_PANE_ID`, `GCT_SOCK` and `GCT_BIN_DIR` tell
 `gctd` which pane, daemon and binary it belongs to (see [agents](agents.md#scripting)).
+
+The native canvas supports Kitty graphics through libghostty. Panes set
+`TERM_PROGRAM=GrandCentralTerminal-libghostty` so programs such as Codex
+can recognize the renderer. Use `GCT_PANE_ID` to detect a GCT pane in a
+script. The canvas reports pixel dimensions for image previews at the
+display's native scale. Zooming the camera leaves those dimensions alone.

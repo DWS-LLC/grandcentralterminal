@@ -139,6 +139,7 @@ final class HudLayer: NSView {
     }
 
     func relayout() {
+        guard !bounds.isEmpty else { return }
         for (id, pane) in panes {
             guard let place = places[id] else { continue }
 
@@ -205,6 +206,14 @@ final class HudLayer: NSView {
         }
     }
 
+    func refreshDisplay() {
+        for pane in all {
+            if glide.target(of: pane.id) == nil { pane.syncSurfaceSize() }
+            pane.syncTitleZoom(camera: Self.scale)
+            pane.host?.refreshDisplay()
+        }
+    }
+
     func applyTheme(_ scheme: ColorScheme) {
         for pane in all {
             pane.host?.setColorScheme(scheme)
@@ -228,6 +237,12 @@ final class HudLayer: NSView {
         if case .none = drag { return false }
 
         return true
+    }
+
+    func cancelSurfacePress() {
+        guard case .surface(let id, let button) = drag else { return }
+        panes[id]?.host?.mouseButton(GHOSTTY_MOUSE_RELEASE, button, GHOSTTY_MODS_NONE)
+        drag = .none
     }
 
     // MARK: Left button

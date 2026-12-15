@@ -81,6 +81,11 @@ let package = Package(
             dependencies: ["Common", "ProcInfo", "CLua"],
             path: "Sources/Daemon"
         ),
+        .testTarget(
+            name: "DaemonTests",
+            dependencies: ["gctd"],
+            path: "Tests/DaemonTests"
+        ),
 
         // The infinite-canvas terminal app.
         .executableTarget(

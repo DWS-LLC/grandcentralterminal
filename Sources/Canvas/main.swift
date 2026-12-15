@@ -64,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let view = CanvasView(frame: NSRect(origin: .zero, size: screen.size))
         win.contentView = view
         canvas = view
+        view.fitWindowToScreen = { [weak self] in self?.conformToVisibleFrame() }
         win.makeFirstResponder(view)
 
         // Daemon first (or reuse the running one), then connect.
@@ -121,21 +122,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             win.makeKeyAndOrderFront(nil)
         }
 
-        // Menubar/Dock autohide changes the visible frame live — follow
-        // it without a restart. Fires on menubar show/hide, Dock
-        // show/hide, display reconfigure, and resolution changes.
-        NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification,
-            object: nil, queue: .main) { [weak self] _ in
-            self?.conformToVisibleFrame()
-        }
-        // Borderless windows still resize from edges (we dropped .resizable
-        // but AppKit keeps the zones live): snap back to the visible frame.
-        NotificationCenter.default.addObserver(
-            forName: NSWindow.didResizeNotification, object: nil,
-            queue: .main) { [weak self] _ in
-            self?.conformToVisibleFrame()
-        }
         // Launch-hidden doom: don't steal focus; the hotkey summons.
         let doomHidden = GCTConfig.current.doom.enabled
             && GCTConfig.current.doom.startHidden && doom.hotkeyArmed
@@ -147,14 +133,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Re-fit the window to the screen's visible frame (below the
     /// menubar, above the Dock). Called live on screen changes.
     func conformToVisibleFrame() {
-        guard let win = window,
-              let vf = win.screen?.visibleFrame ?? NSScreen.main?.visibleFrame else { return }
+        guard let win = window, doom?.animating != true,
+              let vf = win.screen?.visibleFrame ?? NSScreen.main?.visibleFrame,
+              !vf.isEmpty else { return }
         // Skip while minimized — never fight the user.
         guard !win.isMiniaturized else { return }
         // Doom-hidden: no frame to conform; show() re-targets the screen.
         guard win.isVisible else { return }
         if win.frame != vf {
-            win.setFrame(vf, display: true, animate: true)
+            // Animating through intermediate sizes reflows a zoomed PTY at
+            // every step and can trigger another resize while still fitting.
+            win.setFrame(vf, display: true)
         }
     }
 

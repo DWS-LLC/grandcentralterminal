@@ -107,7 +107,7 @@ final class DoomController {
     private weak var window: NSWindow?
     private weak var canvas: CanvasView?
     private var hotkey: DoomHotkey?
-    private var animating = false
+    private(set) var animating = false
     private var lastToggle = Date.distantPast
     private var previousApp: NSRunningApplication?
     private var observers = [NSObjectProtocol]()
@@ -309,7 +309,7 @@ final class DoomController {
         if canvas?.overlayOpen != true {
             win.makeFirstResponder(canvas)
         }
-        canvas?.refreshOcclusion()
+        canvas?.refreshDisplay()
     }
 
     private func targetScreen() -> NSScreen? {

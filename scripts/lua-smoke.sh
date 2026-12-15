@@ -165,6 +165,39 @@ lua host-at-load '"ok"' 0 -e 'gct.host{label="x",endpoints={"a:1"}}; return "ok"
 lua host-later '[false,true]' 0 -e 'gct.after(0.05,function() local ok,err=pcall(gct.host,{label="x"}); print(gct.json.encode({ok, err:find("config file",1,true)~=nil})); gct.stop() end)'
 lua call-unknown '"no such method nope"' 0 -e 'local ok,err=gct.call("nope"); return err'
 
+# Image previews need a recognizable renderer and the pixel size of the
+# actual PTY. Check both through a local pane and a peer on loopback.
+cat > image-size.py <<'PY'
+import fcntl, os, struct, termios
+print(os.environ["TERM_PROGRAM"], os.environ["TERM"])
+while True:
+    print(*struct.unpack("HHHH", fcntl.ioctl(0, termios.TIOCGWINSZ, bytes(8))), flush=True)
+    input()
+PY
+G lua -e 'gct.call("layoutPolicy",{gap=0,cells={cellW=8,cellH=17,chromeW=8,chromeH=39,cellPixels={width=16,height=34}}})'
+for machine in local bee; do
+  lua "image-size-$machine" true 0 -e '
+    local p = gct.pane.open{name="pixels",job="server",cwd=gct.args.dir,cmd="python3 image-size.py",
+                            host=gct.args.host ~= "local" and gct.args.host or nil}
+    local function sees(text)
+      for i=1,50 do
+        if gct.pane.dump{pane=p.pane_id,strip_ansi=true}.text:find(text,1,true) then return true end
+        gct.sleep(0.1)
+      end
+      return false
+    end
+    local start = sees("30 100 1600 1020") and sees("GrandCentralTerminal-libghostty xterm-256color")
+    gct.call("resizePane",{id=p.pane_id,cols=80,rows=25,cellPixels={width=19,height=40}})
+    gct.pane.send{pane=p.pane_id,text="\n",enter=false}
+    local resized = sees("25 80 1520 1000")
+    -- A browser or legacy client attaches without a pixel measurement.
+    gct.call("attachPane",{id=p.pane_id,cols=90,rows=24})
+    gct.pane.send{pane=p.pane_id,text="\n",enter=false}
+    local attached = sees("24 90 1710 960")
+    gct.pane.close{pane=p.pane_id}
+    return start and resized and attached' dir="$D" host="$machine"
+done
+
 lua layout '[3,true]' 0 -e 'local L=gct.layout; local r=gct.layout.open{layout=L.horizontal(0.4,L.block{command={"sleep","8"},label="lA"},L.vertical(0.5,L.block{command={"sleep","8"},label="lB"},L.block{command={"sleep","8"},label="lC"})),name="lay16"}; return {#r.pane_ids,r.group_id~=nil}'
 G lua --json -e 'local o={}; for _,n in ipairs{"lA","lB","lC"} do local r=gct.pane.inspect{pane=n}.rect; o[#o+1]=n..":"..r.x..","..r.y..","..r.w.."x"..r.h end; return o' > layout.json
 echo "layout rects: $(tr -d '\n ' < layout.json)"

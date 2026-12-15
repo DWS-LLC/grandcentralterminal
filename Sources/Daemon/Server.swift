@@ -146,7 +146,7 @@ final class Server {
             // and it must report again if it wants one.
             let pane = Pane(meta: fresh, command: nil, resume: resume)
             do {
-                try pane.spawn(cols: grid.cols, rows: grid.rows)
+                try pane.spawn(grid: grid)
             } catch {
                 log("respawn failed for \(pane.id): \(error)")
                 continue
@@ -359,13 +359,13 @@ final class Server {
                                      json: ErrorReply(message: "no such pane"))
                 return
             }
-            pane.resize(cols: req.cols, rows: req.rows)
+            pane.resize(grid: req.grid)
             // Replay goes out unlocked: MiBs to a slow link would stall
             // every client. Live bytes park in the backlog meanwhile, then
             // flush under the lock so order holds:
             //   snapshot ─► replay (unlocked) ─► backlog ─► live
             remote.backlog[req.id] = []
-            let snap = pane.ring.snapshot()
+            let snap = pane.ring.snapshot(forReplay: true)
             lock.unlock()
             if !snap.isEmpty {
                 _ = remote.conn.sendData(tag: .replayPane, paneID: req.id, data: snap)
@@ -395,7 +395,7 @@ final class Server {
         case .resizePane:
             guard let req: ResizePane = frame.decode() else { return }
             lock.lock(); defer { lock.unlock() }
-            paneLocked(req.id, for: remote)?.resize(cols: req.cols, rows: req.rows)
+            paneLocked(req.id, for: remote)?.resize(grid: req.grid)
 
         case .renamePane:
             guard let req: RenamePane = frame.decode() else { return }
@@ -1139,7 +1139,7 @@ final class Server {
         let pane = Pane(meta: meta, command: req.command)
         pane.keepOpen = req.keepOpen
         do {
-            try pane.spawn(cols: grid.cols, rows: grid.rows)
+            try pane.spawn(grid: grid)
         } catch {
             log("spawn failed: \(error)")
             _ = requester.send(tag: .errorReply,
@@ -1688,7 +1688,7 @@ final class Server {
         let pane = Pane(meta: meta, command: req.command)
         let grid = req.initialGrid ?? CellMetrics.fallback.terminalGrid(rect: req.rect)
         do {
-            try pane.spawn(cols: grid.cols, rows: grid.rows)
+            try pane.spawn(grid: grid)
         } catch {
             log("guest spawn failed: \(error)")
             _ = requester.conn.send(tag: .errorReply, json: ErrorReply(
@@ -1817,8 +1817,7 @@ final class Server {
     // Subscribe to the guest's bytes at the size the canvas last gave it.
     private func attachProxy(_ proxy: RemotePane, _ link: PeerLink, _ guestID: PaneID) {
         proxy.bind(link: link, remoteID: guestID)
-        let size = proxy.size
-        link.attach(guestID, cols: size.cols, rows: size.rows)
+        link.attach(guestID, grid: proxy.size)
         setLink(proxy, .up)
     }
 
