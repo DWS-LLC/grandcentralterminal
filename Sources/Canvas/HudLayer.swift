@@ -127,14 +127,22 @@ final class HudLayer: NSView {
     // Off the layer, not closed: a released HUD goes back to the world,
     // a dead one is torn down by the caller.
     func take(_ id: PaneID) -> PaneView? {
-        guard let pane = panes.removeValue(forKey: id) else { return nil }
+        guard let pane = panes[id] else { return nil }
+        // A different HUD leaving must not swallow this pane's mouse-up.
+        switch drag {
+        case .surface(let held, _) where held == id:
+            cancelSurfacePress()
+        case .control(let held, _), .move(let held, _), .resize(let held, _, _, _):
+            if held == id { drag = .none }
+        default: break
+        }
 
+        panes.removeValue(forKey: id)
         places.removeValue(forKey: id)
         order.removeAll { $0 == id }
         pane.removeFromSuperview()
         if focusedID == id { focusedID = nil }
         if hoverID == id { hoverID = nil }
-        drag = .none
         return pane
     }
 

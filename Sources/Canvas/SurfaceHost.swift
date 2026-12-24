@@ -23,7 +23,8 @@ final class SurfaceHost: @unchecked Sendable {
     private var contentSize = CGSize.zero
     private(set) var zoom = 1.0
     private weak var hostView: NSView?
-    private var refreshPointer = false
+    private var pointerMods: ghostty_input_mods_e?
+    private var buttonDown = false
     // Last occlusion state from the canvas; zoom re-renders hide and restore it.
     private var visible = true
     private let lock = NSLock()
@@ -121,10 +122,8 @@ final class SurfaceHost: @unchecked Sendable {
         if let number = view.window?.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
             ghostty_surface_set_display_id(s, number.uint32Value)
         }
-        // The cached request can still match the view while the surface is
-        // stale. Ghostty skips unchanged DPI and pixel sizes internally.
-        apply(scale: scale, points: contentSize)
-        refreshPointer = true
+        syncGeometry(s)
+        pointerMods = nil
         guard visible else { return }
         ghostty_surface_refresh(s)
         view.layer?.setNeedsDisplay()
@@ -133,7 +132,7 @@ final class SurfaceHost: @unchecked Sendable {
     private func useNativeScale() {
         guard let s = surfaceIfOpen(), backingScale > 0 else { return }
         ghostty_surface_hold_resize(s, true)
-        apply(scale: backingScale, points: contentSize)
+        syncGeometry(s, at: backingScale)
         ghostty_surface_hold_resize(s, false)
         zoom = 1
     }
@@ -159,6 +158,8 @@ final class SurfaceHost: @unchecked Sendable {
     // resizes on its IO thread. Don't replay output into its startup grid
     // or let an obsolete callback resize the PTY ahead of the emulator.
     private func reportIfMoved(_ cols: UInt16, _ rows: UInt16) {
+        guard let s = surfaceIfOpen(), backingScale > 0 else { return }
+        syncGeometry(s)
         guard let g = grid(), g.cols == cols, g.rows == rows else { return }
         // Zoom re-rasterizes the same cells. Only report native pixels,
         // including a display scale change that kept the grid dimensions.
@@ -213,7 +214,7 @@ final class SurfaceHost: @unchecked Sendable {
         CATransaction.setDisableActions(true)
         hostView?.layer?.contentsGravity = .resize
 
-        // Probes never reach the terminal: each apply() passes through
+        // Probes never reach the terminal: each scale change passes through
         // transient grids (new scale at old pixels = cols / zoom), and a
         // reflow there is lossy. The program never gets a SIGWINCH to
         // repaint, so its cursor math drifts (doubled lines, cursor a row
@@ -228,7 +229,7 @@ final class SurfaceHost: @unchecked Sendable {
 
         // Back at 1x: exact backing scale, whatever grid that yields.
         if abs(zoom - 1) < Self.unitZoomTolerance {
-            apply(scale: base, points: points)
+            syncGeometry(s, at: base)
             self.zoom = 1
             return .applied
         }
@@ -237,14 +238,14 @@ final class SurfaceHost: @unchecked Sendable {
         for nudge in Self.scaleNudges {
             let candidate = base * zoom * (1 + nudge)
             guard candidate >= 1 else { continue } // Ghostty clamps smaller scales to 1.
-            apply(scale: candidate, points: points)
+            syncGeometry(s, at: candidate)
             guard let g = grid(), g.cols == target.cols, g.rows == target.rows else { continue }
 
             self.zoom = zoom
             return .applied
         }
 
-        apply(scale: prior, points: points)
+        syncGeometry(s, at: prior)
         return .gridUnstable
     }
 
@@ -262,13 +263,19 @@ final class SurfaceHost: @unchecked Sendable {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.gravityRestoreDelay, execute: work)
     }
 
-    private func apply(scale sc: Double, points: CGSize) {
-        guard let s = surfaceIfOpen() else { return }
-        hostView?.layer?.contentsScale = sc
-        scale = sc
-        ghostty_surface_set_content_scale(s, sc, sc)
-        ghostty_surface_set_size(s, UInt32(max(1, points.width * sc)),
-                                 UInt32(max(1, points.height * sc)))
+    // A late resize can outlive the last display notification. Reassert
+    // the committed geometry before advertising a grid or sending input.
+    // Ghostty skips unchanged DPI and pixel sizes internally. Outside a
+    // stale grid it drops wheel events and clamps clicks to the edge.
+    private func syncGeometry(_ s: UnsafeMutableRawPointer, at newScale: Double? = nil) {
+        guard backingScale > 0 else { return }
+        if let newScale { scale = newScale }
+        if let layer = hostView?.layer, layer.contentsScale != scale {
+            layer.contentsScale = scale
+        }
+        ghostty_surface_set_content_scale(s, scale, scale)
+        ghostty_surface_set_size(s, UInt32(max(1, contentSize.width * scale)),
+                                 UInt32(max(1, contentSize.height * scale)))
     }
 
     // Current grid + cell metrics. Cell pixels are at the surface's
@@ -325,6 +332,7 @@ final class SurfaceHost: @unchecked Sendable {
     func key(_ event: ghostty_input_key_s) -> Bool {
         assert(Thread.isMainThread)
         guard let s = surfaceIfOpen() else { return false }
+        if pointerMods != event.mods { pointerMods = nil }
         if Self.isTyping(event) {
             userInput?(paneID)
         }
@@ -356,19 +364,22 @@ final class SurfaceHost: @unchecked Sendable {
                      _ mods: ghostty_input_mods_e) {
         assert(Thread.isMainThread)
         guard let s = surfaceIfOpen() else { return }
+        buttonDown = state == GHOSTTY_MOUSE_PRESS
+        pointerMods = mods
         _ = ghostty_surface_mouse_button(s, state, button, mods)
     }
 
     func mousePos(x: Double, y: Double, mods: ghostty_input_mods_e) {
         assert(Thread.isMainThread)
         guard let s = surfaceIfOpen() else { return }
-        // A lock shortcut can lose its modifier release. Ghostty ignores
-        // motion at the previous pixel, including its new modifiers. Leave
-        // the viewport once so the first wheel uses the current event.
-        if refreshPointer {
-            refreshPointer = false
+        syncGeometry(s)
+        // Ghostty ignores motion at the previous pixel, including changed
+        // modifiers. A stationary wheel must use this event's modifiers even
+        // if a key-up was lost. Never synthesize a trip outside mid-drag.
+        if pointerMods != mods && !buttonDown {
             ghostty_surface_mouse_pos(s, -1, -1, mods)
         }
+        pointerMods = mods
         ghostty_surface_mouse_pos(s, x, y, mods)
     }
 

@@ -200,6 +200,7 @@ final class CanvasView: NSView {
     lazy var autoNameRefresh = Coalescer { [weak self] in self?.refreshAutoNames() }
     var fitWindowToScreen: (() -> Void)?
     private lazy var displayRefresh = Coalescer { [weak self] in self?.refreshDisplay() }
+    private var displayScale: CGFloat?
 
     // Drag state machine.
     private enum Drag {
@@ -306,8 +307,8 @@ final class CanvasView: NSView {
         dropComposition()
         // HUDs stay up across the switch; the keyboard goes back to the world.
         blurHud()
+        cancelTerminalGestures()
         drag = .none
-        scrollGesture.cancel()
         hoverID = nil
         if linkPane != nil {
             linkPane = nil
@@ -360,6 +361,7 @@ final class CanvasView: NSView {
 
     func setupTerminals(_ app: GhosttyApp) {
         ghosttyApp = app
+        displayScale = window?.backingScaleFactor
         worldView.wantsLayer = true
         addSubview(worldView)
         worldView.frame = bounds
@@ -466,8 +468,9 @@ final class CanvasView: NSView {
     private func observeDisplayChanges() {
         let center = NotificationCenter.default
         let changed = #selector(displayChanged(_:))
-        for name in [NSWindow.didChangeScreenNotification, NSWindow.didResizeNotification,
-                     NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification,
+        for name in [NSWindow.didChangeScreenNotification, NSWindow.didChangeBackingPropertiesNotification,
+                     NSWindow.didResizeNotification, NSWindow.didChangeOcclusionStateNotification,
+                     NSWindow.didBecomeKeyNotification,
                      NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification] {
             center.addObserver(self, selector: changed, name: name, object: window)
         }
@@ -479,25 +482,44 @@ final class CanvasView: NSView {
         let workspace = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.screensDidWakeNotification, NSWorkspace.didWakeNotification,
                      NSWorkspace.sessionDidBecomeActiveNotification] {
-            workspace.addObserver(self, selector: changed, name: name, object: nil)
+            workspace.addObserver(self, selector: #selector(displayResumed(_:)), name: name, object: nil)
         }
         let interrupted = #selector(pointerInterrupted(_:))
         center.addObserver(self, selector: interrupted, name: NSWindow.didResignKeyNotification, object: window)
-        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
+        center.addObserver(self, selector: interrupted, name: NSApplication.didResignActiveNotification, object: nil)
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
+                     NSWorkspace.sessionDidResignActiveNotification] {
             workspace.addObserver(self, selector: interrupted, name: name, object: nil)
         }
     }
 
+    @objc private func pointerInterrupted(_ note: Notification) {
+        cancelTerminalGestures()
+    }
+
     // The lock screen can consume the matching mouse-up. Release at the
     // last terminal position before it changes, without firing a click action.
-    @objc private func pointerInterrupted(_ note: Notification) {
+    private func cancelTerminalGestures() {
         scrollGesture.cancel()
         pendingClickFocus = nil
-        if case .surfaceClick(let id, let button) = drag {
-            viewedCanvas.panes[id]?.host?.mouseButton(GHOSTTY_MOUSE_RELEASE, button, GHOSTTY_MODS_NONE)
-            drag = .none
-        }
+        cancelWorldPress()
         hud.cancelSurfacePress()
+    }
+
+    // Release before moving a pressed pane out of the world. Its mouse-up
+    // will arrive in a different coordinate system.
+    func cancelWorldPress(for pane: PaneID? = nil) {
+        guard case .surfaceClick(let id, let button) = drag, pane == nil || pane == id else { return }
+        viewedCanvas.panes[id]?.host?.mouseButton(GHOSTTY_MOUSE_RELEASE, button, GHOSTTY_MODS_NONE)
+        drag = .none
+        pendingClickFocus = nil
+    }
+
+    @objc private func displayResumed(_ note: Notification) {
+        // We may have missed the corresponding sleep or session resignation.
+        // Release before refreshing Ghostty's pointer or it reports a drag.
+        cancelTerminalGestures()
+        displayRefresh.schedule()
     }
 
     @objc private func displayChanged(_ note: Notification) {
@@ -508,6 +530,7 @@ final class CanvasView: NSView {
         guard let window, ghosttyApp != nil else { return }
         fitWindowToScreen?()
         guard !bounds.isEmpty, window.backingScaleFactor >= 1 else { return }
+        displayScale = window.backingScaleFactor
         scrollGesture.cancel()
         for owner in canvases.keys {
             withCanvas(owner) { refreshCellMetrics(owner: owner) }
@@ -1200,8 +1223,15 @@ final class CanvasView: NSView {
 
     private func viewPoint(_ event: NSEvent) -> CGPoint {
         // A click or wheel tick can already be waiting on the event queue
-        // when the display notification schedules its main-thread update.
+        // when a display change is scheduled. AppKit can also settle on
+        // the final scale or reset the world layer after that update.
+        if displayScale != window?.backingScaleFactor {
+            displayRefresh.schedule()
+        }
         displayRefresh.flush()
+        if let layer = worldView.layer, !CATransform3DEqualToTransform(layer.sublayerTransform, camera.transform()) {
+            applyCamera()
+        }
         return convert(event.locationInWindow, from: nil)
     }
 
@@ -1357,7 +1387,7 @@ final class CanvasView: NSView {
     // hit test. Otherwise a stationary click can turn into a text drag.
     private func beginPointerGesture() {
         cancelCameraAnim()
-        scrollGesture.cancel()
+        cancelTerminalGestures()
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -1365,7 +1395,6 @@ final class CanvasView: NSView {
         // A click that reaches the canvas is outside the switcher and the palette.
         closeOverlays()
         window?.makeFirstResponder(self)
-        pendingClickFocus = nil
         if hud.mouseDown(event, at: viewPoint(event)) == .taken { return }
 
         // Drags start from where panes really are, not mid-glide.
@@ -2695,7 +2724,7 @@ final class CanvasView: NSView {
         let world = camera.screenToWorld(p)
         let target = scrollGesture.target(phase: event.phase, momentum: event.momentumPhase) {
             if let pane = hud.pane(at: p) {
-                return pane.surfaceContains(p) ? .hud(pane.id) : .chrome
+                return pane.surfaceContains(p) ? .terminal(pane.id) : .chrome
             }
             guard GCTConfig.current.scrollOnTerminalHover else { return .legacy }
             if let pane = topPane(at: world), pane.surfaceContains(world) {
@@ -2707,11 +2736,14 @@ final class CanvasView: NSView {
         switch target {
         case nil, .chrome:
             return
-        case .hud(let id):
-            if !hud.isHidden { hud.pane(id)?.scrollTerminal(event, at: p) }
-            return
         case .terminal(let id):
-            panes[id]?.scrollTerminal(event, at: world)
+            // A pane can be locked or released mid-gesture. Keep the same
+            // owner and use the coordinates of its current layer.
+            if let pane = hud.pane(id) {
+                if !hud.isHidden { pane.scrollTerminal(event, at: p) }
+            } else {
+                panes[id]?.scrollTerminal(event, at: world)
+            }
             return
         case .legacy:
             break

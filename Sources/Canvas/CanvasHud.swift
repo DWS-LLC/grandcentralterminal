@@ -72,7 +72,10 @@ extension CanvasView: HudLayerDelegate {
     /// Hide or show every HUD at once. They keep running while hidden.
     func toggleHudVisible() {
         hud.isHidden.toggle()
-        if hud.isHidden { blurHud() }
+        if hud.isHidden {
+            hud.cancelSurfacePress()
+            blurHud()
+        }
         refreshOcclusion()
     }
 
@@ -103,6 +106,7 @@ extension CanvasView: HudLayerDelegate {
 
     private func lockToScreen(_ pane: PaneView, _ m: PaneMeta, _ place: HudPlacement) {
         let wasFocused = focusedID == m.id
+        cancelWorldPress(for: m.id)
         pane.removeFromSuperview()
         panes.removeValue(forKey: m.id)
         zOrder.removeAll { $0 == m.id }

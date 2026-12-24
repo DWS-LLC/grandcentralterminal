@@ -8,7 +8,6 @@ struct ScrollGesture {
     enum Target: Equatable {
         case canvas
         case terminal(PaneID)
-        case hud(PaneID)
         case chrome
         case legacy
     }
@@ -63,7 +62,10 @@ extension PaneView {
         host.mousePos(x: max(0, min(local.x, size.width - 1)),
                       y: max(0, min(local.y, size.height - 1)),
                       mods: GhosttyMods(event.modifierFlags))
-        let m = event.hasPreciseScrollingDeltas && !legacy ? 2.0 : 1.0
+        // AppKit supplies precise deltas in points. Ghostty accumulates them
+        // in raster pixels against the current cell size. A fixed 2x factor
+        // changes scroll speed across displays and camera re-rasterization.
+        let m = event.hasPreciseScrollingDeltas && !legacy ? host.scale : 1.0
         host.mouseScroll(x: event.scrollingDeltaX * m, y: event.scrollingDeltaY * m,
                          mods: GhosttyScrollMods(event))
     }
