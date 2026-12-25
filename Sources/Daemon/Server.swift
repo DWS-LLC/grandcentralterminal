@@ -76,8 +76,8 @@ final class Server {
     // Scripts in <config>/autoload/, each its own `gctd lua` process.
     private let autoload: ScriptAutoload
     private var proxies = [String: [PaneID: RemotePane]]()
-    // Slots promised to proxies still waiting on their peer. Not in `panes`
-    // yet, so a concurrent create would otherwise land on top of them.
+    // Slots promised to panes still being made (worktree, spawn, peer). Not in
+    // `panes` yet, so a concurrent create would otherwise land on top of them.
     private var reserved = [PaneID: Rect]()
     private static let terminalReset = Data([0x1b, 0x63])  // ESC c (RIS)
     // Set by shutdown(): no more saves, no second teardown.
@@ -1076,8 +1076,8 @@ final class Server {
     private func createPane(_ requester: Conn, _ req: CreatePane) {
         // New panes are groupless unless joinGroup asks for admission
         // (directional split from a grouped pane). Joiners land FLUSH at
-        // the requested rect — only foreign group bounds deflect
-        // placement; loose panes in the way are shoved aside along the
+        // the requested rect — only foreign group bounds, siblings and
+        // reserved slots deflect it; loose panes are shoved aside along the
         // split axis at admit time (cascade included). Foreign-group
         // clash still refuses the join (groupless pane, no error).
         lock.lock()
@@ -1093,12 +1093,11 @@ final class Server {
         if req.hud != nil {
             // A HUD has no world slot: nothing to dodge, nothing to join.
             rect = req.rect
-        } else if req.joinGroup != nil {
-            var obstacles = [Rect]()
-            for (gid, b) in GroupLayout.bounds(groups: metas, panes: rects)
-                where gid != req.joinGroup {
-                obstacles.append(b)
-            }
+        } else if let join = req.joinGroup {
+            var obstacles = GroupLayout.joinObstacles(
+                joining: join, paneRects: rects, groups: metas,
+                allowOverlap: req.allowOverlap, floating: floating)
+            if !req.allowOverlap { obstacles += reserved.values }
             rect = obstacles.isEmpty ? req.rect
                 : Overlap.resolve(req.rect, obstacles: obstacles, gap: gap)
         } else {
@@ -1110,7 +1109,7 @@ final class Server {
             rect = obstacles.isEmpty ? req.rect
                 : Overlap.resolve(req.rect, obstacles: obstacles, gap: gap)
         }
-        if req.host != nil, req.hud == nil {
+        if req.hud == nil {
             reserved[id] = rect
         }
         let grid = cells.terminalGrid(rect: rect, hud: req.hud)
@@ -1121,6 +1120,7 @@ final class Server {
             do {
                 cwd = try Worktrees.ensure(branch, from: cwd)
             } catch {
+                release(id)
                 _ = requester.send(tag: .errorReply,
                                    json: ErrorReply(message: "worktree \(branch): \(error)", reqID: req.reqID))
                 return
@@ -1141,6 +1141,7 @@ final class Server {
         do {
             try pane.spawn(grid: grid)
         } catch {
+            release(id)
             log("spawn failed: \(error)")
             _ = requester.send(tag: .errorReply,
                                json: ErrorReply(message: "spawn failed: \(error)", reqID: req.reqID))
@@ -1207,6 +1208,11 @@ final class Server {
         for (pid, r) in shoved {
             panes[pid]?.meta.rect = r
         }
+        // Refused: its slot ignored loose panes, expecting to shove them.
+        // Place it again as the loose pane it now is.
+        if req.joinGroup != nil, joined == nil, req.hud == nil {
+            pane.meta.rect = looseSlotLocked(pane.id, rect, req)
+        }
         var movedMetas = [PaneMeta]()
         for pid in shoved.keys {
             if let m = panes[pid]?.meta { movedMetas.append(m) }
@@ -1223,6 +1229,17 @@ final class Server {
         if let joined {
             for r in targets { _ = r.conn.send(tag: .groupMeta, json: joined) }
         }
+    }
+
+    // Nearest spot to `rect` for a groupless pane, clear of everything else.
+    private func looseSlotLocked(_ id: PaneID, _ rect: Rect, _ req: CreatePane) -> Rect {
+        var others = paneRectsLocked().merging(reserved) { live, _ in live }
+        others.removeValue(forKey: id)
+
+        let obstacles = GroupLayout.creationObstacles(
+            paneRects: others, groups: groupMetasLocked(),
+            allowOverlap: req.allowOverlap, floating: floatingLocked())
+        return Overlap.resolve(rect, obstacles: obstacles, gap: gapLocked(req.gap))
     }
 
     // Split direction -> shove axis/sign (same convention as keyboard

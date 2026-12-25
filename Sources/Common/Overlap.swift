@@ -571,6 +571,23 @@ public enum GroupLayout {
         for (_, r) in bounds(groups: groups, panes: paneRects) { out.append(r) }
         return out
     }
+    // Obstacles for a new pane joining `gid`: foreign group bounds, plus the
+    // group's own members, so a second split doesn't stack on the first.
+    // Loose panes are left out: the join shoves them aside.
+    //
+    //   [caller][c1]        c1 took the slot on the right,
+    //           [c2]        so c2 slides below it
+    public static func joinObstacles(joining gid: GroupID,
+                                     paneRects: [PaneID: Rect],
+                                     groups: [GroupID: GroupMeta],
+                                     allowOverlap: Bool,
+                                     floating: Set<PaneID> = []) -> [Rect] {
+        let foreign = bounds(groups: groups, panes: paneRects).filter { $0.key != gid }.map(\.value)
+        guard !allowOverlap else { return foreign }
+
+        let members = groups[gid]?.members ?? []
+        return foreign + members.filter { !floating.contains($0) }.compactMap { paneRects[$0] }
+    }
     // One shove unit: a lone pane ([pane], isGroup false) or a whole
     // foreign group (bounds + every member, moved together by the same
     // delta, isGroup true).
