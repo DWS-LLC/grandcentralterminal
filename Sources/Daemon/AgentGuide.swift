@@ -110,9 +110,9 @@ work. `gctd focus <id>` brings one forward when they ask.
 `cmd=` runs through the
 login shell, so `&&`, pipes and quotes work. Omit `cmd=` for a plain shell.
 
-A pane closes when its command exits and takes the scrollback with it. Add
-`--keep-open` when you need to read the output afterward: the pane stays,
-dimmed with a ✕, and `gctd dump` still works. It goes when you `gctd close` it,
+A pane closes when its command exits 0 and takes the scrollback with it. One
+that fails stays, dimmed and marked "dead", so `gctd dump` still shows why
+(`^C` closes it). `--keep-open` keeps it on success too. A dead pane goes when you `gctd close` it,
 or after `keep-open-ttl` in config.toml (default 7d, `0` = until closed).
 Don't leave them lying around.
 
@@ -224,7 +224,7 @@ them for what they show; close them with `gctd close` when the job is over.
    programs already running. `--no-newline` skips Enter; `\xHH` sends any byte
    (`\x03` is ^C).
 6. Keep every id you open. Close your panes (and empty groups, and
-   `--keep-open` ones) when the work lands; a server the user still needs stays, named and grouped.
+   dead ones) when the work lands; a server the user still needs stays, named and grouped.
    `gctd list` before you finish.
 7. Never `gctd stop`: it kills the daemon and every pane.
 8. Never `rect=` a pane across the canvas. Place with `side=` and `job=`.

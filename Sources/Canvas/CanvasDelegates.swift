@@ -125,7 +125,7 @@ extension CanvasView: CanvasConnDelegate {
     func connPaneExit(_ id: PaneID, _ code: Int32, kept: Bool, owner: String) {
         withCanvas(owner) {
             let local = hub.localPane(remote: id, owner: owner)
-            // keep-open: the program ended, the pane and its scrollback stay.
+            // Failed or keep-open: the pane and its scrollback stay.
             if kept {
                 anyPane(local)?.markEnded()
                 return

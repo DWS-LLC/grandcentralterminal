@@ -35,10 +35,15 @@ final class PaneView: NSView {
     private static let iconGap: CGFloat = 6
     // Veil over the whole pane: dims quiet unfocused panes (see CanvasDim).
     private let dimLayer = CALayer()
-    // keep-open pane whose program ended: a veil, not alpha. The pane stays
+    // Kept pane whose program ended: a veil, not alpha. The pane stays
     // opaque, or the cables drawn under it show through.
     private let endedLayer = CALayer()
     private static let endedVeil: Float = 0.45
+    // Says so over the terminal, styled like EmptySessionView's name.
+    private let deadLabel = CATextLayer()
+    private static let deadText = "dead"
+    private static let deadFont = NSFont.monospacedSystemFont(ofSize: 28, weight: .semibold)
+    private static let deadAlpha: CGFloat = 0.7
     // OSC 7501 program status, right-aligned in the titlebar (nil = none).
     var programStatus: ProgramStatusStore.Summary? { didSet { applyChrome() } }
 
@@ -117,6 +122,17 @@ final class PaneView: NSView {
         endedLayer.backgroundColor = NSColor.black.cgColor
         layer?.addSublayer(endedLayer)
 
+        // Beside the veil, not in it: the veil's opacity would fade it.
+        deadLabel.contentsScale = NSScreen.main?.backingScaleFactor ?? 2
+        deadLabel.string = Self.deadText
+        deadLabel.font = Self.deadFont
+        deadLabel.fontSize = Self.deadFont.pointSize
+        deadLabel.foregroundColor = NSColor.white.withAlphaComponent(Self.deadAlpha).cgColor
+        deadLabel.alignmentMode = .center
+        deadLabel.zPosition = 1
+        deadLabel.isHidden = true
+        layer?.addSublayer(deadLabel)
+
         // Above the dim veil: a dimmed pane still shows what you'd open.
         linkLabel.contentsScale = NSScreen.main?.backingScaleFactor ?? 2
         linkLabel.truncationMode = .middle
@@ -157,7 +173,7 @@ final class PaneView: NSView {
         layoutChrome()
         applyChrome()
     }
-    // keep-open pane whose program ended: dimmed, input goes nowhere.
+    // Kept pane whose program ended: dimmed, input goes nowhere.
     func markEnded() {
         meta.exited = true
         applyChrome()
@@ -250,7 +266,7 @@ final class PaneView: NSView {
     private static let maxTextPixels: CGFloat = 4_000_000
 
     func syncTitleZoom(camera: CGFloat) {
-        for label in [titleLabel, statusLabel, linkLabel] {
+        for label in [titleLabel, statusLabel, linkLabel, deadLabel] {
             Self.setTextScale(label, camera: camera, window: window)
         }
         icon.syncZoom(camera: camera, window: window)
@@ -297,6 +313,9 @@ final class PaneView: NSView {
         CATransaction.setDisableActions(true)
         dimLayer.frame = bounds
         endedLayer.frame = bounds
+        let deadHeight = deadLabel.preferredFrameSize().height
+        deadLabel.frame = CGRect(x: 0, y: surfaceHostView.frame.midY - deadHeight / 2,
+                                 width: bounds.width, height: deadHeight)
         CATransaction.commit()
 
         // Title text vertically centered, 8pt inset. Sublayer frames are
@@ -406,6 +425,7 @@ final class PaneView: NSView {
         let t = GCTTheme.current
         alphaValue = meta.offline ? Self.offlineAlpha : 1
         endedLayer.opacity = meta.exited ? Self.endedVeil : 0
+        deadLabel.isHidden = !meta.exited
         layer?.borderWidth = 0
         layer?.borderColor = nil
         // Multi-select beats focus: selected panes wear accent chrome so a
@@ -497,7 +517,7 @@ final class PaneView: NSView {
         let markers = [
             commandSlots.map { "⌘\($0)" }.joined(separator: " "),
             hasNotice ? "●" : "", local || !meta.offline ? "" : "○",
-            meta.exited ? "✕" : "", isZoomed ? "⤢" : "",
+            isZoomed ? "⤢" : "",
             meta.hud != nil ? "⌖" : meta.floating ? "⬆" : "",
         ].filter { !$0.isEmpty }.joined(separator: " ")
 

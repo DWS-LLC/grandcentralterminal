@@ -49,6 +49,16 @@ class Pane {
     var keepOpen = false
     var keptSince: Date?
 
+    // A failed cmd= stays too: its last output says why it died.
+    //   exit 0 closes, exit 127 stays, ^C (130) closes: you stopped it.
+    func stays(after status: Int32) -> Bool {
+        if keepOpen { return true }
+        guard let cmd = spawnCommand, !cmd.isEmpty else { return false }
+
+        return status > 0 && status != Self.interrupted
+    }
+    private static let interrupted = signalBase + SIGINT
+
     // A foreground command is reported once two polls in a row agree: a
     // one-second `ls` must not rename the pane.
     private struct ProcSample { var line: String?; var exe: String? }

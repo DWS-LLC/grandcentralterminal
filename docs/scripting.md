@@ -184,7 +184,7 @@ records).
 The two kinds of source differ. Daemon events (everything but the ones marked
 canvas) fire whether or not an app is attached. Canvas events come from the app
 and need it running and protocol 10 on both ends; an older app or daemon simply
-never sends them. A kept pane (`keep_open`) fires `terminal.child_exited` once,
+never sends them. A kept pane (`keep_open`, or a `cmd` that failed) fires `terminal.child_exited` once,
 when its program ends, and `pane_closed` when you close it.
 
 `gct.wait(event[, filter][, timeout])` blocks for one event and returns

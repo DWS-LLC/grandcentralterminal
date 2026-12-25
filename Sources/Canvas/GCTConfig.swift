@@ -912,8 +912,8 @@ struct GCTConfig {
     # A half-typed key sequence (ctrl+b of ctrl+b>c) is dropped after this
     # many seconds (0-600, default 2; 0 waits for ever).
     sequence-timeout = 2
-    # How long a `gctd open --keep-open` pane lingers after its program
-    # ends (s, m, h, d; 0 = until closed). gctd reads this one, not the app.
+    # How long a dead pane (failed cmd=, or --keep-open) lingers after its
+    # program ends (s, m, h, d; 0 = until closed). gctd reads this one, not the app.
     keep-open-ttl = "7d"
     # Magnetic window snapping (off by default): dragging or resizing a
     # pane within snap-radius pulls it flush with nearby panes and

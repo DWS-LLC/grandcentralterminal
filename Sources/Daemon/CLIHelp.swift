@@ -45,8 +45,8 @@ let commandHelp: [CommandHelp] = [
                 --wait blocks until the pane's program ends and exits with its status
                 (id is printed first), like `rex run --wait`. for=10m gives up after
                 that long and exits 124.
-                --keep-open leaves the pane (dimmed, ✕) with its scrollback once the
-                program ends, so you can dump it. It goes on `gctd close`, or after
+                a cmd= that fails leaves its pane (dimmed, "dead") with its scrollback,
+                so you can dump it; --keep-open does on success too. It goes on `gctd close`, or after
                 keep-open-ttl in config.toml (default 7d, 0 = until closed).
                 """),
     CommandHelp(name: "tie", synopsis: "tie <parent> <child>... [at=0.4]",

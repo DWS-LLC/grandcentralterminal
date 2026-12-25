@@ -1396,7 +1396,7 @@ final class Server {
         // land here, and only the first may broadcast.
         lock.lock()
         pane.markExited()
-        if pane.keepOpen {
+        if pane.stays(after: status) {
             // Stays in the layout (and in groups and ties) with its
             // scrollback; EOF and housekeep both land here, first one wins.
             let first = panes[pane.id] != nil && pane.keptSince == nil

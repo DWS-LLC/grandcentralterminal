@@ -15,7 +15,7 @@ gctd open name=log job=log cmd="tail -f x.log"   # sized for the job, in cells
 gctd open name=sub job=agent cmd="claude ..."   # a subagent you can follow (cells=cols,rows for custom)
 gctd open name=a job=agent worktree=feat-a cmd="claude ..."   # in branch feat-a's worktree (../<repo>-feat-a), made on first use
 gctd open name=tests side=right size=50%,100% cmd="pytest -q"   # which edge of the caller, and a share of it
-gctd open --keep-open name=t job=server cmd="make test"   # stays (dimmed) after it ends, so dump still works
+gctd open --keep-open name=t job=server cmd="make test"   # stays (dimmed, "dead") even on success; a failed cmd= always does
 gctd open name=mon hud=top-left job=column cmd="..."   # docked to the screen: a HUD (see below)
 gctd hud $ID on|off [corner=..] [size=w,h]   # dock an existing pane, or send it back to the canvas
 gctd open name=db host=prod job=server   # runs on a [host.prod] peer
@@ -55,8 +55,9 @@ Panes are addressed by uuid (or `pane:<uuid>`), a unique id prefix or suffix
 name or prefix that matches several panes changes nothing: the candidates are
 listed and the exit status is 3. `dump` reads the daemon's 8 MiB VT ring read-only, so poll it
 to follow a task; `--strip-ansi` scrubs escapes. `cmd=` runs through the login
-shell (real syntax: `&&`, pipes, quotes) and the pane exits when the command
-does (`; exec zsh` keeps it open).
+shell (real syntax: `&&`, pipes, quotes) and the pane closes when the command
+succeeds or you `^C` it (`; exec zsh` keeps it open). A failed one stays, marked
+"dead", until you close it or `keep-open-ttl` runs out.
 
 Every `open` needs exactly one size; there is no default. `job=` sizes by what
 the pane is for, in cells:
