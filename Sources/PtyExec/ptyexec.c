@@ -11,6 +11,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -39,6 +40,12 @@ int main(int argc, char** argv) {
     dup2(fd, 1);
     dup2(fd, 2);
     if (fd > 2) close(fd);
+
+    // gctd ignores these for itself, and ignored signals survive exec:
+    // without this, ^C does nothing to a `cmd="sleep 60"`.
+    signal(SIGINT, SIG_DFL);
+    signal(SIGTERM, SIG_DFL);
+    signal(SIGPIPE, SIG_DFL);
 
     chdir(cwd);
     execvp(cmd[0], cmd);
