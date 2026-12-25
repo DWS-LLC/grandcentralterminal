@@ -221,8 +221,9 @@ them for what they show; close them with `gctd close` when the job is over.
    grouped pane join its group.
 4. `dump --strip-ansi` before you claim what a pane printed. Raw VT lies.
 5. `send` is keystrokes. One-shot commands go through `open cmd=`; `send` drives
-   programs already running. `--no-newline` skips Enter; `\xHH` sends any byte
-   (`\x03` is ^C).
+   programs already running, other agents included: it presses Enter for you.
+   `--no-newline` skips that; `\xHH` sends any byte (`\x03` is ^C, `\r` is Enter,
+   `\n` only a new line in claude and codex). Messages to an agent: always `--paste`.
 6. Keep every id you open. Close your panes (and empty groups, and
    dead ones) when the work lands; a server the user still needs stays, named and grouped.
    `gctd list` before you finish.

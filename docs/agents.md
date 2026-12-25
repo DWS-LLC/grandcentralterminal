@@ -25,8 +25,8 @@ gctd hosts                            # peers this daemon dials, up or down
 gctd open --wait job=server cmd="make test"      # block, exit with the command's status
 gctd wait $ID                         # same, for a pane already running
 gctd dump $ID limit=4000 --strip-ansi # scrollback tail as readable text
-gctd send $ID "make test"             # type into the pane (+ newline)
-gctd send $ID --no-newline '\x03'     # \xHH, \e, \n, \t, \r escapes: ^C is \x03
+gctd send $ID "make test"             # type into the pane (+ Enter)
+gctd send $ID --no-newline '\x03'     # \xHH, \e, \n, \t, \r escapes: ^C is \x03, Enter is \r
 gctd dump $A --strip-ansi | gctd send $B --paste   # no text reads stdin
 gctd notify $ID "build failed"        # desktop notification; click focuses the pane
 gctd open parent=$ID name=tests size=50%,100%     # wired (cable) to $ID, whoever calls

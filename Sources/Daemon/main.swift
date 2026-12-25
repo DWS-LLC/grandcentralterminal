@@ -201,6 +201,20 @@ let notifyUsage = "notify <pane> [title=..] <text>...  |  notify <pane> --hook"
 let bracketedPasteStart = "\u{1B}[200~"
 let bracketedPasteEnd = "\u{1B}[201~"
 
+// What the Enter key sends. "\n" is ^J: shells don't care, but claude and
+// codex read it as "new line, don't submit".
+let enterKey = Data([0x0D])
+// Text and Enter in one burst looks like a paste, and a pasted Enter doesn't
+// submit either. So Enter waits for the program to finish reading: codex takes
+// ~0.3ms per typed byte, a bracketed paste (typed: 0) is instant.
+let enterBaseDelay: TimeInterval = 0.2
+let enterDelayPerByte: TimeInterval = 0.001
+let enterMaxDelay: TimeInterval = 5
+
+func enterDelay(typed bytes: Int) -> TimeInterval {
+    min(enterBaseDelay + Double(bytes) * enterDelayPerByte, enterMaxDelay)
+}
+
 // \xHH (any byte: \x03 is ^C, \xff is 0xFF, not UTF-8), \e, \n, \t, \r,
 // \\ -> the bytes they name. Anything else keeps its backslash.
 func unescapeKeys(_ s: String) -> Data {
@@ -798,7 +812,7 @@ case "dump":
 
 case "send":
     // send <pane> [text]... — keys, not a shell command: the bytes land
-    // in the pane's stdin exactly as typed (+ trailing newline default).
+    // in the pane's stdin exactly as typed (+ Enter by default).
     // No text args reads stdin, so output pipes between panes:
     //   gctd dump build --strip-ansi | gctd send agent --paste
     guard rest.count >= 1 else { bad(sendUsage) }
@@ -830,8 +844,11 @@ case "send":
     // Bracketed paste: a multi-line payload lands as one paste instead of
     // running line by line. The app must have asked for it (DECSET 2004).
     if paste { keys = Data(bracketedPasteStart.utf8) + keys + Data(bracketedPasteEnd.utf8) }
-    if newline { keys.append(lf) }
     _ = c.conn.sendData(tag: .inputPane, paneID: pane.id, data: keys)
+    if newline {
+        Thread.sleep(forTimeInterval: enterDelay(typed: paste ? 0 : keys.count))
+        _ = c.conn.sendData(tag: .inputPane, paneID: pane.id, data: enterKey)
+    }
     exit(0)
 
 case "notify":

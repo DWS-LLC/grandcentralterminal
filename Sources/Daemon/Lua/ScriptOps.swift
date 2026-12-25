@@ -491,12 +491,17 @@ final class ScriptOps {
         }
         guard !keys.isEmpty else { throw ScriptError("text is empty") }
 
-        if try a.flag("paste") {
+        let paste = try a.flag("paste")
+        if paste {
             keys = Data(bracketedPasteStart.utf8) + keys + Data(bracketedPasteEnd.utf8)
         }
-        if a.raw["enter"] as? Bool ?? true { keys.append(UInt8(ascii: "\n")) }
-
         try session.sendKeys(p.id, keys)
+
+        // Blocks the script, so its next send can't get in before Enter.
+        if a.raw["enter"] as? Bool ?? true {
+            Thread.sleep(forTimeInterval: enterDelay(typed: paste ? 0 : keys.count))
+            try session.sendKeys(p.id, enterKey)
+        }
         return [:] as [String: Any]
     }
 

@@ -141,7 +141,7 @@ let commandHelp: [CommandHelp] = [
     CommandHelp(name: "dump", synopsis: "dump <pane> [limit=N] [--strip-ansi]",
                 summary: "scrollback snapshot (id prefix, name, or self)"),
     CommandHelp(name: "send", synopsis: "send <pane> [text]... [--no-newline] [--paste]",
-                summary: "type text into a pane (appends newline; --no-newline to skip; --paste brackets it; \\xHH/\\e/\\n/\\t escapes; no text reads stdin)"),
+                summary: "type text into a pane (presses Enter after; --no-newline to skip; --paste brackets it; \\xHH/\\e/\\n/\\t escapes; no text reads stdin)"),
     CommandHelp(name: "notify", synopsis: "notify <pane> [title=..] <text>...  |  notify <pane> --hook",
                 summary: "desktop notification, click focuses the pane (--hook: Claude Code hook payload on stdin)"),
     CommandHelp(name: "close", synopsis: "close <pane>",
