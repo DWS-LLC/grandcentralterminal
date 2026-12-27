@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.32.0
+
+### Changed
+
+- A pane whose `cmd=` fails now stays, dimmed and marked "dead", so you can read why. `gctd close` removes it, or `keep-open-ttl` does (default 7d). Exit 0 and `^C` still close the pane; `--keep-open` keeps it on success too.
+- `gctd send` and Lua's `gct.pane.send` press a real Enter (`\r`, not `\n`) after the text, so Claude Code and Codex submit the message instead of adding a line. Enter follows 0.2-5s after the text, depending on length. `--no-newline` or `enter=false` skips it.
+
+### Fixes
+
+- `^C` reaches programs started with `cmd=`.
+- Panes opened at the same time, or into a group, no longer land on top of other panes.
+- Mouse presses no longer stick after wake, a session switch, or locking or hiding a HUD. Clicks and scrolling stay aligned when the display scale changes.
+
+### Upgrade note
+
+Most of this needs the new `gctd`. `⌘Q` leaves the old daemon running; restarting it ends every running terminal, so save your work first.
+
 ## v0.31.0
 
 ### Workspace layout
