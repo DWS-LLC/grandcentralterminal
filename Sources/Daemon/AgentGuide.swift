@@ -65,7 +65,7 @@ pick the pane, and ask if it isn't obvious.
 |---|---|
 | start the dev server, tell me when it's up | `ID=$(gctd open name=dev job=server cmd="npm run dev")`, then `gctd dump $ID --strip-ansi limit=2000` until it says ready |
 | run the tests, fix what fails | `ID=$(gctd open --keep-open name=tests side=right size=50%,100% cmd="pytest -q")`, `gctd wait $ID for=10m`, then `gctd dump $ID --strip-ansi limit=2000` for the failures, fix, `gctd close $ID` |
-| only need pass or fail | `gctd open --wait name=build job=server cmd="make"`. Exit status is the command's |
+| only need pass or fail | `gctd open --wait name=build job=server cmd="make"`. Exit status is the command's; on failure the pane stays, so `dump` then `gctd close` it |
 | type into a REPL (psql) | `gctd send psql "select count(*) from users;"`, then `gctd dump psql --strip-ansi limit=2000` |
 | tail a log | `gctd open name=api-log job=log cmd="tail -f api.log"` |
 | hand work to a subagent | `gctd open name=<task> job=agent cmd="claude ..."`: big enough that the user can follow its log |

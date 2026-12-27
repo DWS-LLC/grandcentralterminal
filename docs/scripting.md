@@ -64,7 +64,7 @@ acts for: its own, or inside a handler the pane the event came from.
 |---|---|
 | `gct.pane.open{cmd, name, cwd, side, job, cells, size, rect, group, parent, host, keep_open, hud, dx, dy, worktree}` | like `gctd open`. Returns `{pane_id}`. `side` is `right`, `left`, `above` or `below`; `job` is `agent`, `log`, `server`, `progress` or `column` (cells, see docs/agents.md), `cells` is `"cols,rows"`, `size` is `"w,h"` points or `"33%,100%"`; under 20x20 cells is grown to it. `hud` (`"top-left"`, `"bottom-left"`, `"top-right"`, `"bottom-right"`) docks it to the screen instead: it needs `job`, `cells` or `size = "w,h"` in screen points, takes `dx`/`dy` for the gap from that corner, and refuses `side`, `rect` and `group`. `worktree = "feat-x"` runs it in that branch's git worktree, made beside the repo on first use |
 | `gct.pane.close{pane}` / `rename{pane, name}` / `focus{pane}` | |
-| `gct.pane.send{pane, text, enter=true, paste=false}` | keys, not a command |
+| `gct.pane.send{pane, text, enter=true, paste=false}` | keys, not a command. `enter` blocks the script 0.2-5s (longer text, longer wait) before pressing Enter, so the program submits instead of pasting it |
 | `gct.pane.dump{pane, limit, strip_ansi}` | `{text, truncated, dropped, bytes}` |
 | `gct.pane.notify{pane, title, body}` | desktop notification; clicking focuses the pane |
 | `gct.pane.move{pane, rect={x,y,w,h}}` | |
