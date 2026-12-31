@@ -137,7 +137,7 @@ extension CanvasView {
 
     // "open-new-window-above" reads "Open New Window Above".
     private static func title(of action: GCTAction) -> String {
-        if action == .relaxLayout { return compactWorkspaceTitle }
+        if action == .relaxLayout { return arrangeIslandsTitle }
         return action.rawValue.split(separator: "-").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
     }
 

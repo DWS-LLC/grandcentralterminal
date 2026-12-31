@@ -258,7 +258,7 @@ public enum WorkspaceScope {
             order = pane.id.description
             self.signals = signals
             self.history = history
-            task = normalizedTask(signals.task ?? AutoName.agentTask(proc: pane.proc, title: pane.title))
+            task = WorkspaceScope.task(of: pane, reported: signals.task)
             let checkout = Project(pane)
             project = checkout.map { projectAliases[$0] ?? $0 }
             let rawPath = checkout?.root ?? pane.cwd
@@ -318,6 +318,11 @@ public enum WorkspaceScope {
         "claude", "claude code", "codex", "openai codex", "opencode", "cursor", "cursor agent",
         "aider", "gemini", "gemini cli", "amp", "goose", "crush", "droid",
     ]
+
+    // What an agent pane is working on; nil for shells and generic titles.
+    static func task(of pane: PaneMeta, reported: String?) -> String? {
+        normalizedTask(reported ?? AutoName.agentTask(proc: pane.proc, title: pane.title))
+    }
 
     private static func normalizedTask(_ title: String?) -> String? {
         guard let title else { return nil }

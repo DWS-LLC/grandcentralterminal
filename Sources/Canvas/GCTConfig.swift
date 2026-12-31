@@ -313,6 +313,7 @@ enum GCTAction: String, CaseIterable {
     case moveWindowToSnap = "move-window-to-snap"
     case reloadConfig = "reload-config"
     case relaxLayout = "relax-layout"
+    case compactWorkspace = "compact-workspace"
     case explainWorkspace = "explain-workspace"
     case nextSession = "next-session"
     case connectToSession = "connect-to-session"

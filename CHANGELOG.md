@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.34.0
+
+### Changed
+
+- `⌘⇧A` is now **Arrange Islands**: the whole canvas gathers into one island per project or worktree, around the focused pane. Agents lead the panes they opened, exited panes go last, and shells outside a project join by what opened them, what's on screen, your focus switches and position. It moves panes you dragged; **Undo Arrange** reverts. Compact Workspace stays in the Arrange menu and as the `compact-workspace` action.
+- Panes no longer glide through each other. They path around what's in the way, wait for traffic, or step aside for a swap, wherever the move came from: arrange, undo, `gctd move`, Lua, shoves. Groups fly as one block.
+
+### Upgrade note
+
+This one is all in the app. If `gctd` is already v0.33.0 it can keep running, terminals and all.
+
 ## v0.33.0
 
 ### Remote panes feel local
