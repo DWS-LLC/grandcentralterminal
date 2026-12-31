@@ -239,8 +239,9 @@ pub extern "C" fn gctnet_dial(
     }
 }
 
-/// Forward a fresh localhost port here to `remote_port` on the daemon's
-/// machine. The port lands in *local_port. 0 on success, -1 + *err.
+/// Forward a localhost port here to `remote_port` on the daemon's machine.
+/// *local_port is the port to listen on (0 = any) and, after, the one that
+/// is. 0 on success, -1 + *err.
 #[unsafe(no_mangle)]
 pub extern "C" fn gctnet_forward(
     net: *const GctNet,
@@ -255,7 +256,8 @@ pub extern "C" fn gctnet_forward(
         fail(err, "not a gct ticket".into());
         return -1;
     };
-    match RUNTIME.block_on(net.node.forward(t, text(token), remote_port)) {
+    let want = if local_port.is_null() { 0 } else { unsafe { *local_port } };
+    match RUNTIME.block_on(net.node.forward(t, text(token), remote_port, want)) {
         Ok(port) => {
             if !local_port.is_null() {
                 unsafe { *local_port = port };

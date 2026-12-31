@@ -86,6 +86,19 @@ final class RemotePane: Pane {
         link.file(out, done: done)
     }
 
+    /// The peer as its link dials it; nil while the link is down.
+    var peerHost: PeerHost? { route()?.0.host }
+
+    // Same for a port: that daemon knows where the guest's program is.
+    func tunnel(_ req: OpenTunnel, done: @escaping PeerTunnelDone) {
+        guard let (link, id) = route() else {
+            done(TunnelReply(reqID: req.reqID, error: PeerError.offline.description))
+            return
+        }
+
+        link.tunnel(OpenTunnel(id: id, reqID: req.reqID, port: req.port), done: done)
+    }
+
     // Closing the proxy closes the guest. A dead link can't deliver it; the
     // host reaps that guest on the next reconcile.
     override func terminate() {

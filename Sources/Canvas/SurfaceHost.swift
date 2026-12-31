@@ -25,6 +25,8 @@ final class SurfaceHost: @unchecked Sendable {
     private weak var hostView: NSView?
     private var pointerMods: ghostty_input_mods_e?
     private var buttonDown = false
+    // What the click being delivered means for a link under it.
+    private(set) var clickIntent = LinkIntent.open
     // Last occlusion state from the canvas; zoom re-renders hide and restore it.
     private var visible = true
     private let lock = NSLock()
@@ -365,14 +367,32 @@ final class SurfaceHost: @unchecked Sendable {
         assert(Thread.isMainThread)
         guard let s = surfaceIfOpen() else { return }
         buttonDown = state == GHOSTTY_MOUSE_PRESS
-        pointerMods = mods
-        _ = ghostty_surface_mouse_button(s, state, button, mods)
+        let armed = linkMods(s, mods)
+        pointerMods = armed
+        // Ghostty calls back with the link from inside this call.
+        clickIntent = armed == mods ? .open : .preview
+        defer { clickIntent = .open }
+        _ = ghostty_surface_mouse_button(s, state, button, armed)
+    }
+
+    // Ghostty finds links under ⌘ alone, so ⇧⌘ goes in as ⌘. Except while a
+    // program has the mouse: there ⇧ is what takes it back, and ⇧⌘-click is
+    // the only way to open a link at all.
+    private func linkMods(_ s: UnsafeMutableRawPointer, _ mods: ghostty_input_mods_e) -> ghostty_input_mods_e {
+        let shift = GHOSTTY_MODS_SHIFT.rawValue
+        let cmd = GHOSTTY_MODS_SUPER.rawValue
+        let other = GHOSTTY_MODS_CTRL.rawValue | GHOSTTY_MODS_ALT.rawValue
+        guard mods.rawValue & (shift | cmd | other) == shift | cmd,
+              !ghostty_surface_mouse_captured(s) else { return mods }
+
+        return ghostty_input_mods_e(mods.rawValue & ~(shift | GHOSTTY_MODS_SHIFT_RIGHT.rawValue))
     }
 
     func mousePos(x: Double, y: Double, mods: ghostty_input_mods_e) {
         assert(Thread.isMainThread)
         guard let s = surfaceIfOpen() else { return }
         syncGeometry(s)
+        let mods = linkMods(s, mods)
         // Ghostty ignores motion at the previous pixel, including changed
         // modifiers. A stationary wheel must use this event's modifiers even
         // if a key-up was lost. Never synthesize a trip outside mid-drag.

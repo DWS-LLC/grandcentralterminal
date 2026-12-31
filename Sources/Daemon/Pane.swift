@@ -44,6 +44,11 @@ class Pane {
     var resumeLastTime = [Int32: Int64]()
     var resumeOwnerExited: Date?
 
+    // The far shell's cwd while the pane is in a typed ssh, if it reports one
+    // (OSC 7). The scanner is the reader thread's; the cwd is server-locked.
+    var cwdScanner = ProgramResume.Scanner(code: 7)
+    var sshCwd: String?
+
     // keep-open: stay in the layout after the program ends. keptSince is
     // when it ended; both are only touched under the server lock.
     var keepOpen = false
@@ -295,12 +300,27 @@ class Pane {
         let bin = Pane.binDir()
         env["GCT_BIN_DIR"] = bin
         env["PATH"] = Pane.pathLeading(bin, env["PATH"])
+        // Its screen is elsewhere: links must open there, not on this box.
+        if Pane.screenIsRemote(meta) {
+            env["PATH"] = Pane.pathLeading(Shims.dir, env["PATH"])
+            env["BROWSER"] = Shims.browserPath
+        }
         // GUI-launched daemons inherit launchd's sparse env: no locale,
         // which degrades htop et al. to ASCII/monochrome output.
         if env["LANG"] == nil || env["LANG"]?.hasSuffix("UTF-8") != true {
             env["LANG"] = "en_US.UTF-8"
         }
         return env
+    }
+
+    // A guest's canvas is its owner's. No canvas runs on Linux, so there every
+    // pane is watched from somewhere else.
+    private static func screenIsRemote(_ meta: PaneMeta) -> Bool {
+#if os(Linux)
+        return true
+#else
+        return meta.guestOf != nil
+#endif
     }
 
     // Socket path the daemon is serving on, passed down so in-pane
@@ -535,8 +555,25 @@ class Pane {
         pendingProc = nil
         meta.proc = sample.line
         meta.exe = sample.exe
+        let dest = Pane.sshDest(of: fg)
+        if dest != meta.ssh {
+            meta.ssh = dest
+            sshCwd = nil
+        }
         return true
     }
+
+    // Where a foreground `ssh` goes. From the real argv, not the joined line:
+    // that one has lost its quoting.
+    private static func sshDest(of pid: pid_t) -> String? {
+        var buf = [CChar](repeating: 0, count: argvCap)
+        let used = proc_argv(pid, &buf, argvCap)
+        guard used > 0 else { return nil }
+
+        let words = buf[0..<(used - 1)].split(separator: 0, omittingEmptySubsequences: false)
+        return SSHCommand.dest(words.map { String(decoding: $0.map { UInt8(truncatingIfNeeded: $0) }, as: UTF8.self) })
+    }
+    private static let argvCap = 4096
 
     // Linked worktrees re-probe every poll: `git switch` moves HEAD, not cwd.
     private func pollRepo() -> Bool {

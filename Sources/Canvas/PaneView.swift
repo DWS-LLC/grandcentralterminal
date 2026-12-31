@@ -75,6 +75,8 @@ final class PaneView: NSView {
     // Hovered link's URL, previewed bottom-left over the terminal like
     // Ghostty's. nil hides it.
     var linkPreview: String? { didSet { if linkPreview != oldValue { applyLink() } } }
+    // The link itself: linkPreview shows other things too.
+    var hoveredLink: String?
     private let linkLabel = CATextLayer()
     private static let linkInset: CGFloat = 4
 

@@ -30,6 +30,7 @@ void gctnet_add_relays(const GctNet *net, const char *relays);
 
 int gctnet_accept(const GctNet *net, char **peer);
 int gctnet_dial(const GctNet *net, const char *ticket, const char *token, char **err);
+// *local_port: in, the port to listen on (0 = any); out, the one it got.
 int gctnet_forward(const GctNet *net, const char *ticket, const char *token,
                    uint16_t remote_port, uint16_t *local_port, char **err);
 void gctnet_unforward(const GctNet *net, uint16_t local_port);

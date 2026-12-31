@@ -63,7 +63,7 @@ final class HostHub {
     /// Blocks up to the connect timeout, so off-main callers only.
     static func dial(_ h: GCTRemoteHost) throws -> CanvasConn {
         let fd = try RemoteLink.connect(h.peer, net: net)
-        guard let conn = CanvasConn(remote: fd, owner: h.name) else {
+        guard let conn = CanvasConn(remote: fd, owner: h.name, wants: h.peer.wants) else {
             throw DialError(description: noWelcome)
         }
         return conn
@@ -72,10 +72,60 @@ final class HostHub {
     // localhost here ─► localhost on a [host.<name>] machine; see Tunnels.
     private static let tunnels = Tunnels(net: { net })
 
-    /// The local port that reaches `remotePort` on `h`'s machine. Blocks
-    /// while the tunnel comes up, so off-main callers only.
-    static func tunnelPort(to h: GCTRemoteHost, remotePort: UInt16) throws -> UInt16 {
-        try tunnels.port(to: h.peer, remotePort: remotePort)
+    /// The port on this Mac that reaches `port` as the pane's program sees it.
+    ///
+    ///   our session       our gctd's answer is already on this Mac
+    ///   attached session  its gctd answers with a port over there ─► tunnel to that
+    ///
+    /// `directly`: the pane's machine, for a daemon too old to ask.
+    func reach(_ id: PaneID, port: UInt16, directly host: GCTRemoteHost?,
+               done: @escaping (Result<UInt16, DialError>) -> Void) {
+        guard let owner = owner(of: id), let (c, remote) = remotePane(id) else {
+            done(.failure(DialError(description: PaneFileNote.noDaemon)))
+            return
+        }
+        guard c.supportsReach else {
+            tunnel(to: host, port, local: port, for: id, done: done)
+            return
+        }
+
+        let ours = owner == LocalHost
+        let req = OpenTunnel(id: remote, reqID: UUID().uuidString, port: port, local: ours ? port : nil)
+        c.openTunnel(req) { [weak self] reply in
+            guard let found = reply.port else {
+                done(.failure(DialError(description: reply.error ?? PaneFileNote.timedOut)))
+                return
+            }
+            guard !ours else {
+                done(.success(found))
+                return
+            }
+
+            let there = GCTConfig.knownRemotes.first { $0.name == owner }
+            self?.tunnel(to: there, found, local: port, for: id, done: done)
+        }
+    }
+
+    private func tunnel(to host: GCTRemoteHost?, _ port: UInt16, local: UInt16, for id: PaneID,
+                        done: @escaping (Result<UInt16, DialError>) -> Void) {
+        guard let host else {
+            done(.failure(DialError(description: "that machine isn't one of your [host.*]")))
+            return
+        }
+
+        // Blocks while the tunnel comes up.
+        DispatchQueue.global(qos: .userInitiated).async {
+            let opened = Result {
+                try Self.tunnels.port(to: host.peer, remotePort: port, local: local, holder: id)
+            }.mapError { DialError(description: "\($0)") }
+            DispatchQueue.main.async { done(opened) }
+        }
+    }
+
+    /// The pane left its machine (`ports` nil) or stopped serving `ports`.
+    /// Only the tunnels this canvas opened; the daemon minds its own.
+    func releaseTunnels(_ id: PaneID, ports: Set<UInt16>? = nil) {
+        Self.tunnels.release(id, ports: ports)
     }
 
     func adopt(_ c: CanvasConn, as name: String, delegate: CanvasConnDelegate) {
@@ -156,6 +206,7 @@ final class HostHub {
     /// Forget a pane mapping on exit/close (ids never reused mid-session,
     /// but the tables shouldn't grow stale owners forever).
     func forgetPane(_ local: PaneID) {
+        releaseTunnels(local)
         guard let owner = paneOwner[local], let remote = paneRemote[local] else { return }
         paneMap[owner]?.removeValue(forKey: remote)
         paneOwner.removeValue(forKey: local)
@@ -271,7 +322,7 @@ final class HostHub {
 
     /// A file to (`put`) or from (`get`) the machine the pane runs on,
     /// through the daemon that owns it. `done` runs on main, once.
-    func paneFile(_ id: PaneID, _ op: FileOp, path: String, data: Data? = nil,
+    func paneFile(_ id: PaneID, _ op: FileOp, path: String, data: Data? = nil, offset: UInt64? = nil,
                   done: @escaping (FileReply) -> Void) {
         let reqID = UUID().uuidString
         guard let (c, remote) = remotePane(id) else {
@@ -279,7 +330,8 @@ final class HostHub {
             return
         }
 
-        c.paneFile(PaneFile(id: remote, reqID: reqID, op: op, path: path, data: data), done: done)
+        c.paneFile(PaneFile(id: remote, reqID: reqID, op: op, path: path, data: data, offset: offset),
+                   done: done)
     }
 
     func reportEvent(_ e: PaneEvent) {

@@ -25,6 +25,7 @@ protocol CanvasConnDelegate: AnyObject {
     func connTieExit(_ id: String, owner: String)
     func connPeers(_ peers: [PeerInfo], owner: String)
     func connPeerState(_ peer: PeerInfo, owner: String)
+    func connOpenLink(_ req: OpenLink, owner: String)
     func connClosed(owner: String)
 }
 
@@ -34,6 +35,7 @@ final class CanvasConn: @unchecked Sendable {
     // Owner label for pane routing ("local" or the remote host name).
     // The hub tags every inbound meta with it; see HostHub.
     let owner: String
+    private let wants: Set<ClientWant>
     // Daemon protocol revision, learned from its welcome (old daemons: 1).
     private var peerVersion: UInt16 = 1
 
@@ -42,14 +44,16 @@ final class CanvasConn: @unchecked Sendable {
         guard fd >= 0 else { return nil }
         conn = Conn(fd: fd)
         self.owner = owner
+        wants = [.links]
     }
 
     // Another machine's daemon, over a link RemoteLink already made: gctnet
     // checked the token, or ssh checked you. Takes the fd either way.
-    init?(remote fd: Int32, owner: String) {
+    init?(remote fd: Int32, owner: String, wants: Set<ClientWant>) {
         conn = Conn(fd: fd)
         self.owner = owner
-        _ = conn.send(tag: .hello, json: Hello())
+        self.wants = wants
+        _ = conn.send(tag: .hello, json: Hello(wants: wants))
         // Gate early: no welcome, no session.
         // Don't block long — the read thread reports connClosed on drop.
         // Broadcasts can beat the welcome (the daemon joins us before
@@ -77,7 +81,9 @@ final class CanvasConn: @unchecked Sendable {
 
     // File requests awaiting their reply, by reqID. Main thread only.
     private var fileWaits = [String: (FileReply) -> Void]()
+    private var tunnelWaits = [String: (TunnelReply) -> Void]()
     private static let fileTimeout: TimeInterval = 90
+    private static let tunnelTimeout: TimeInterval = 30
     private static let staleDaemon = "this daemon is too old for files: relaunch it"
     private static let hungUp = "the daemon hung up"
 
@@ -99,10 +105,16 @@ final class CanvasConn: @unchecked Sendable {
         for (reqID, done) in waits {
             done(FileReply(reqID: reqID, error: Self.hungUp))
         }
+
+        let unopened = tunnelWaits
+        tunnelWaits.removeAll()
+        for (reqID, done) in unopened {
+            done(TunnelReply(reqID: reqID, error: Self.hungUp))
+        }
     }
 
     func start() {
-        _ = conn.send(tag: .hello, json: Hello(version: ProtoVersion))
+        _ = conn.send(tag: .hello, json: Hello(version: ProtoVersion, wants: wants))
         Thread(block: { [weak self] in
             guard let self else { return }
             if let first = self.pendingWelcome {
@@ -111,6 +123,12 @@ final class CanvasConn: @unchecked Sendable {
                 DispatchQueue.main.async { self.handle(f) }
             }
             self.conn.readLoop { frame in
+                // A chunk is a megabyte of base64: decoded here, not on main.
+                if frame.tag == .fileReply {
+                    guard let r: FileReply = frame.decode() else { return }
+                    DispatchQueue.main.async { self.fileWaits.removeValue(forKey: r.reqID)?(r) }
+                    return
+                }
                 DispatchQueue.main.async {
                     self.handle(frame)
                 }
@@ -158,8 +176,10 @@ final class CanvasConn: @unchecked Sendable {
             if let r: TieRef = frame.decode() { delegate?.connTieExit(r.id, owner: owner) }
         case .peerState:
             if let p: PeerInfo = frame.decode() { delegate?.connPeerState(p, owner: owner) }
-        case .fileReply:
-            if let r: FileReply = frame.decode() { fileWaits.removeValue(forKey: r.reqID)?(r) }
+        case .tunnelReply:
+            if let r: TunnelReply = frame.decode() { tunnelWaits.removeValue(forKey: r.reqID)?(r) }
+        case .linkRelay:
+            if let r: OpenLink = frame.decode() { delegate?.connOpenLink(r, owner: owner) }
         default:
             break
         }
@@ -222,6 +242,21 @@ final class CanvasConn: @unchecked Sendable {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.fileTimeout) { [weak self] in
             self?.fileWaits.removeValue(forKey: req.reqID)?(
                 FileReply(reqID: req.reqID, error: PaneFileNote.timedOut))
+        }
+    }
+
+    // An old daemon drops the connection on an unknown tag.
+    var supportsReach: Bool { peerVersion >= ReachProtoVersion }
+
+    // A port on the daemon's localhost that reaches the pane's. `done` runs on
+    // main, once, like paneFile's.
+    func openTunnel(_ req: OpenTunnel, done: @escaping (TunnelReply) -> Void) {
+        assert(Thread.isMainThread)
+        tunnelWaits[req.reqID] = done
+        conn.send(tag: .openTunnel, json: req)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.tunnelTimeout) { [weak self] in
+            self?.tunnelWaits.removeValue(forKey: req.reqID)?(
+                TunnelReply(reqID: req.reqID, error: PaneFileNote.timedOut))
         }
     }
     func setFloating(_ req: SetFloating) { conn.send(tag: .setFloating, json: req) }

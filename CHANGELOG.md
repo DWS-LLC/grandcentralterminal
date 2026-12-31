@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Remote panes feel local
+
+- Tunnels keep the port number: ⌘-click `localhost:3000` in a remote pane and it's `localhost:3000` here, if that's free. They close with the pane.
+- An `ssh box` typed into a pane counts as remote: ⌘-click and ⌘V go to `box`. Needs key or agent auth.
+- `$BROWSER`, `xdg-open` and `open` in remote panes open on your Mac. OAuth sign-ins get their callback port tunneled first. GCT asks unless you're looking at the pane. By hand: `gctd browse <url | file>`.
+- Quick Look with ⇧⌘-click or ⌘Y, remote files included. Fetches stream, so the 16 MiB cap on opening remote files is now 4 GiB.
+- `forward = "auto"` in a `[host.<name>]` forwards ports as programs open them.
+
+Remote machines need the new `gctd` for all but the first.
+
 ## v0.32.0
 
 ### Changed

@@ -17,6 +17,8 @@ public enum PaneLink: Equatable {
     // scheme is a path: "main.swift:12" parses as scheme "main.swift".
     private static let bareSchemes: Set<String> = ["mailto", "tel", "magnet", "news", "ssh"]
     private static let loopbackHosts: Set<String> = ["localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0"]
+    // The ones a tunnel's 127.0.0.1 listener answers under their own name.
+    private static let v4Loopback: Set<String> = ["localhost", "127.0.0.1"]
     private static let webPorts: [String: UInt16] = ["http": 80, "https": 443]
     private static let tunnelHost = "localhost"
 
@@ -39,8 +41,27 @@ public enum PaneLink: Equatable {
         return url.port.flatMap { UInt16(exactly: $0) } ?? standard
     }
 
-    /// The same URL through a tunnel's local end.
+    /// The localhost port a sign-in page will send the browser back to:
+    /// 8085 for https://idp.dev/auth?redirect_uri=http%3A%2F%2Flocalhost%3A8085%2Fcb.
+    /// The program waiting there is on the pane's machine.
+    public static func callbackPort(_ url: URL) -> UInt16? {
+        guard isWeb(url), loopbackPort(url) == nil,
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return nil }
+
+        return items.lazy.compactMap(\.value).compactMap(URL.init(string:)).compactMap(loopbackPort).first
+    }
+
+    /// http or https: all a program may open by itself.
+    public static func isWeb(_ url: URL) -> Bool {
+        url.scheme.map { webPorts[$0.lowercased()] != nil } ?? false
+    }
+
+    /// The same URL through a tunnel's local end. A tunnel on the same port
+    /// leaves the host alone too: cookies and CORS tell 127.0.0.1 from localhost.
     public static func tunneled(_ url: URL, localPort: UInt16) -> URL? {
+        if loopbackPort(url) == localPort, let host = url.host?.lowercased(), v4Loopback.contains(host) {
+            return url
+        }
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
 
         parts.host = tunnelHost
@@ -60,17 +81,15 @@ public enum PanePath {
         let text = raw.trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty else { return nil }
 
-        let whole = absolute(text, cwd: cwd, home: home)
-        if exists(whole) {
-            return whole
-        }
+        return spellings(text).lazy.map { absolute($0, cwd: cwd, home: home) }.first(where: exists)
+    }
 
+    /// The names a printed path may mean, best first: as is, then without
+    /// its ":12:3".
+    public static func spellings(_ text: String) -> [String] {
         let range = NSRange(text.startIndex..., in: text)
         let bare = position.stringByReplacingMatches(in: text, range: range, withTemplate: "")
-        guard bare != text, !bare.isEmpty else { return nil }
-
-        let stripped = absolute(bare, cwd: cwd, home: home)
-        return exists(stripped) ? stripped : nil
+        return bare == text || bare.isEmpty ? [text] : [text, bare]
     }
 
     private static func absolute(_ path: String, cwd: String, home: String) -> String {

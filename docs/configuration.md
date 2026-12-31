@@ -293,6 +293,9 @@ visible) rather than stranding a hidden window.
 
 Remote daemons. See [remote.md](remote.md).
 
+`forward = "auto"` tunnels a pane's ports as programs open them; the default,
+`"click"`, waits for a ⌘-click ([more](remote.md#ports-that-forward-themselves)).
+
 ## `[keybinds]`
 
 See [keybindings.md](keybindings.md).

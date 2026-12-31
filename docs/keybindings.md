@@ -62,6 +62,7 @@ hotkey is the one exception, a system-wide key that can't be a sequence.
 | `⌘⇧A` | Compact Workspace: pack the focused pane’s group or inferred workspace without moving the focused pane | `relax-layout` |
 | `⌘⇧E` | next session: swap the canvas to the next machine's ([remote.md](remote.md#sessions)) | `next-session` |
 | | connect to a session by address, or pick one found on the network (also ⌘P's last row, ⌘⇧P, right-click → Session; [remote.md](remote.md#connect-without-config)) | `connect-to-session` |
+| `⌘Y` | Quick Look the link under the pointer, remote files too ([remote.md](remote.md#paste-links-and-ports)) | `preview-link` |
 | `⌘Q` | quit the canvas; panes keep running in `gctd` | |
 
 ## Mouse and trackpad
@@ -77,6 +78,8 @@ hotkey is the one exception, a system-wide key that can't be a sequence.
 | opt-drag empty space | draw a new pane (free corner snaps, live cols×rows pill) |
 | right-drag empty space | rubber-band panes into a staged multi-select |
 | click-drag inside terminal | select text |
+| ⌘-click a link or path | open it, from whatever machine the pane is on |
+| ⇧⌘-click a path | Quick Look it |
 | drag titlebar | move pane (the whole band grabs; corners and side/bottom edges resize) |
 | drag edges / corners | resize pane (moving edges snap, guides light) |
 | click titlebar dots | red closes, yellow floats / re-tiles, green zooms (option-click: camera zoom); `⋯` opens the right-click menu |

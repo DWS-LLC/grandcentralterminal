@@ -41,7 +41,7 @@ func runTunnel(_ rest: [String]) -> Never {
         if case .ticket = host.address {
             net = try NetNode.dialer(relays: PeerConfig.loadRelays())
         }
-        let local = try tunnels.port(to: host, remotePort: port)
+        let local = try tunnels.port(to: host, remotePort: port, local: port)
         print("localhost:\(local)")
         fflush(stdout)
     } catch {

@@ -35,10 +35,12 @@ protocol PeerLinkDelegate: AnyObject {
     func peerOutput(_ link: PeerLink, id: PaneID, data: Data, source: PeerOutput)
     func peerMeta(_ link: PeerLink, meta: PaneMeta)
     func peerExit(_ link: PeerLink, id: PaneID, code: Int32)
+    func peerLink(_ link: PeerLink, _ req: OpenLink)
 }
 
 typealias PeerCreated = (Result<PaneMeta, PeerError>) -> Void
 typealias PeerFileDone = (FileReply) -> Void
+typealias PeerTunnelDone = (TunnelReply) -> Void
 
 final class PeerLink: @unchecked Sendable {
     let host: PeerHost
@@ -52,6 +54,8 @@ final class PeerLink: @unchecked Sendable {
     private var claimed = false  // creates wait for the claim: the host reaps guests it lists as unclaimed
     private var pending = [(reqID: String, done: PeerCreated)]()
     private var fileWaits = [String: PeerFileDone]()  // by reqID; under `lock` too
+    private var tunnelWaits = [String: PeerTunnelDone]()  // the same
+    private var peerVersion: UInt16 = 0  // from its welcome; under `lock`
 
     // Run-loop control, under its own condition so a nap can be cut short.
     private let wake = NSCondition()
@@ -67,6 +71,7 @@ final class PeerLink: @unchecked Sendable {
     private static let handshakeTimeout = 10
     private static let createTimeout: TimeInterval = 15
     private static let fileTimeout: TimeInterval = 60
+    private static let tunnelTimeout: TimeInterval = 20
 
     init(host: PeerHost, ownerID: String, net: NetNode?) {
         self.host = host
@@ -159,6 +164,42 @@ final class PeerLink: @unchecked Sendable {
         }
     }
 
+    // A port on the peer's localhost that is `req.port` to the guest's program.
+    func tunnel(_ req: OpenTunnel, done: @escaping PeerTunnelDone) {
+        let reqID = req.reqID
+
+        lock.lock()
+        guard linkUp else {
+            lock.unlock()
+            done(TunnelReply(reqID: reqID, error: PeerError.offline.description))
+            return
+        }
+        // An older peer hangs up on the tag. It has no typed ssh to see
+        // through either, so the port is its own.
+        guard peerVersion >= ReachProtoVersion else {
+            lock.unlock()
+            done(TunnelReply(reqID: reqID, port: req.port))
+            return
+        }
+        tunnelWaits[reqID] = done
+        lock.unlock()
+
+        send(.openTunnel, req)
+        DispatchQueue.global().asyncAfter(deadline: .now() + Self.tunnelTimeout) { [weak self] in
+            self?.settle(TunnelReply(reqID: reqID, error: PeerError.timeout.description))
+        }
+    }
+
+    private func settle(_ reply: TunnelReply) {
+        lock.lock()
+        let done = tunnelWaits.removeValue(forKey: reply.reqID)
+        lock.unlock()
+
+        guard let done else { return }
+
+        DispatchQueue.global().async { done(reply) }
+    }
+
     // Off the read thread: the callback writes to a UI client.
     private func settle(_ reply: FileReply) {
         lock.lock()
@@ -244,7 +285,7 @@ final class PeerLink: @unchecked Sendable {
         }
 
         let c = Conn(fd: fd)
-        _ = c.send(tag: .hello, json: Hello(owner: ownerID))
+        _ = c.send(tag: .hello, json: Hello(owner: ownerID, wants: host.wants))
         // A port that accepts but never answers must not park this thread.
         c.setReadTimeout(Self.handshakeTimeout)
         var first = c.readFrame()
@@ -269,6 +310,7 @@ final class PeerLink: @unchecked Sendable {
     private func serve(_ c: Conn, _ welcome: Welcome) {
         lock.lock()
         conn = c
+        peerVersion = welcome.version
         linkUp = true
         lock.unlock()
 
@@ -284,6 +326,8 @@ final class PeerLink: @unchecked Sendable {
         pending.removeAll()
         let unanswered = fileWaits
         fileWaits.removeAll()
+        let unopened = tunnelWaits
+        tunnelWaits.removeAll()
         lock.unlock()
 
         c.close()
@@ -292,6 +336,9 @@ final class PeerLink: @unchecked Sendable {
         }
         for (reqID, done) in unanswered {
             done(FileReply(reqID: reqID, error: PeerError.offline.description))
+        }
+        for (reqID, done) in unopened {
+            done(TunnelReply(reqID: reqID, error: PeerError.offline.description))
         }
         log("peer \(host.name) down")
         delegate?.peerDown(self)
@@ -308,6 +355,12 @@ final class PeerLink: @unchecked Sendable {
         case .fileReply:
             guard let r: FileReply = frame.decode() else { return }
             settle(r)
+        case .tunnelReply:
+            guard let r: TunnelReply = frame.decode() else { return }
+            settle(r)
+        case .linkRelay:
+            guard let r: OpenLink = frame.decode() else { return }
+            delegate?.peerLink(self, r)
         case .errorReply:
             guard let e: ErrorReply = frame.decode(), let reqID = e.reqID else { return }
             resolve(reqID, .failure(.rejected(e.message)))

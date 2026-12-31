@@ -1,9 +1,13 @@
 // ⌘V and ⌘-click in a pane whose program may run on another machine.
 //
 //   ⌘V  copied files, an image ─► put on the pane's machine ─► its path is pasted
-//   ⌘-click  http://localhost:3000 ─► tunnel to that machine ─► localhost:<port> opens here
+//   ⌘-click  http://localhost:3000 ─► tunnel to that machine ─► localhost:3000 opens here
 //   ⌘-click  src/shot.png:12 ─► resolved from the pane's cwd, there ─► fetched ─► opens here
+//   ⇧⌘-click, ⌘Y  the same file ─► Quick Look
+//   a program's xdg-open, $BROWSER ─► the same, after asking if you aren't looking
 //
+// "That machine" is wherever the program is: a [host.*], the far end of an ssh
+// someone typed, or both. The pane's daemon works that out (PaneReach).
 // A pane on this Mac skips the trip: paths paste as they are, files open in place.
 
 import AppKit
@@ -16,9 +20,15 @@ enum PaneFileNote {
 
 private let pastedImageName = "paste.png"
 private let sayHoldSecs: TimeInterval = 4
-private let fetchedMode: Int16 = 0o444
-private let cacheFolder = "Grand Central Terminal/remote"
-private let quarantineAgent = "Grand Central Terminal"
+// A program gets this many seconds between links it opens unasked.
+private let programLinkGap: TimeInterval = 2
+private let shownLinkMax = 300
+private let escapeKey = "\u{1b}"
+
+enum LinkIntent {
+    case open     // the app the Mac opens such things with
+    case preview  // Quick Look; a web page has none, so it opens
+}
 
 // What ⌘V has to work with, in the order a terminal wants it.
 private enum Pasted {
@@ -92,12 +102,21 @@ extension CanvasView {
     }
 
     private func runsHere(_ pane: PaneView) -> Bool {
-        pane.meta.host == LocalHost
+        pane.meta.host == LocalHost && pane.meta.ssh == nil
     }
 
-    // The machine a pane runs on, when this canvas can reach it itself: one
-    // of our [host.*]. In an attached session that is only its own machine;
-    // the hosts it names are its, not ours.
+    // Where the pane's program is, outermost first: ["enterprise", "me@db"].
+    private func whereabouts(_ meta: PaneMeta) -> [String] {
+        (meta.host == LocalHost ? [] : [meta.host]) + (meta.ssh.map { [$0] } ?? [])
+    }
+
+    // The same for people: "enterprise → me@db", without ssh's flags.
+    private func label(_ meta: PaneMeta) -> String {
+        whereabouts(meta).map { $0.split(separator: " ").last.map(String.init) ?? $0 }.joined(separator: " → ")
+    }
+
+    // For a daemon too old to be asked (ReachProtoVersion): the machine a pane
+    // runs on, when this canvas can reach it itself.
     private func machine(of pane: PaneView) -> GCTRemoteHost? {
         let owner = hub.owner(of: pane.id)
         guard owner == LocalHost || pane.meta.host == owner else { return nil }
@@ -159,25 +178,36 @@ extension CanvasView {
 
     // MARK: ⌘-click
 
-    func openLink(_ text: String, from id: PaneID) {
+    func openLink(_ text: String, from id: PaneID, as intent: LinkIntent) {
         guard let pane = anyPane(id) else { return }
 
         switch PaneLink.parse(text) {
         case .url(let url):
-            guard !runsHere(pane), let port = PaneLink.loopbackPort(url) else {
-                NSWorkspace.shared.open(url)
-                return
-            }
-            openTunneled(url, port: port, pane: pane)
+            openURL(url, pane: pane)
         case .path(let path) where runsHere(pane):
-            openHere(path, pane: pane)
+            openHere(path, pane: pane, as: intent)
         case .path(let path):
-            openFetched(path, pane: pane)
+            openFetched(path, pane: pane, as: intent)
+        }
+    }
+
+    /// ⌘Y: Quick Look what the pointer is on, or put the preview away.
+    func previewHovered() {
+        if preview.close() { return }
+        guard let id = linkPane, let link = anyPane(id)?.hoveredLink else { return }
+
+        openLink(link, from: id, as: .preview)
+    }
+
+    private func show(_ file: URL, as intent: LinkIntent) {
+        switch intent {
+        case .open: NSWorkspace.shared.open(file)
+        case .preview: preview.show(file)
         }
     }
 
     // "src/a.swift:12" in a pane sitting in /repo is /repo/src/a.swift.
-    private func openHere(_ path: String, pane: PaneView) {
+    private func openHere(_ path: String, pane: PaneView, as intent: LinkIntent) {
         let found = PanePath.resolve(path, cwd: pane.meta.cwd, home: NSHomeDirectory(),
                                      exists: FileManager.default.fileExists)
         guard let found else {
@@ -185,83 +215,143 @@ extension CanvasView {
             return
         }
 
-        NSWorkspace.shared.open(URL(fileURLWithPath: found))
+        show(URL(fileURLWithPath: found), as: intent)
     }
 
-    // localhost there is not localhost here: open it through a tunnel.
-    private func openTunneled(_ url: URL, port: UInt16, pane: PaneView) {
-        let id = pane.id
-        let name = pane.meta.host
-        guard let host = machine(of: pane) else {
-            say(id, "no tunnel: \(name) isn't one of your [host.*]")
+    // localhost there is not localhost here: tunnel first. A sign-in page
+    // needs one too, for the localhost it sends the browser back to.
+    private func openURL(_ url: URL, pane: PaneView) {
+        let callback = PaneLink.callbackPort(url)
+        guard !runsHere(pane), let port = PaneLink.loopbackPort(url) ?? callback else {
+            NSWorkspace.shared.open(url)
             return
         }
 
-        say(id, "tunneling to \(name):\(port)…")
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let opened = Result { try HostHub.tunnelPort(to: host, remotePort: port) }
-            DispatchQueue.main.async {
-                guard let self else { return }
-                guard case .success(let local) = opened, let through = PaneLink.tunneled(url, localPort: local) else {
-                    if case .failure(let error) = opened { self.say(id, "no tunnel: \(error)") }
-                    return
-                }
+        let id = pane.id
+        let there = "\(label(pane.meta)):\(port)"
+        say(id, "tunneling to \(there)…")
+        reach(port, from: pane) { [weak self] result in
+            guard let self else { return }
 
-                self.say(id, "localhost:\(local) → \(name):\(port)")
-                NSWorkspace.shared.open(through)
+            switch result {
+            case .failure(let why):
+                self.say(id, "no tunnel: \(why)")
+                // The page is still worth having; only its way back is broken.
+                if callback != nil { NSWorkspace.shared.open(url) }
+            case .success(let local) where callback != nil:
+                self.say(id, local == port ? "localhost:\(local) → \(there)"
+                                           : "port \(port) is taken here: the sign-in can't get back to \(there)")
+                NSWorkspace.shared.open(url)
+            case .success(let local):
+                self.say(id, "localhost:\(local) → \(there)")
+                if let through = PaneLink.tunneled(url, localPort: local) { NSWorkspace.shared.open(through) }
             }
         }
     }
 
-    // The file is on another machine: fetch a copy, open that.
-    private func openFetched(_ path: String, pane: PaneView) {
+    private func reach(_ port: UInt16, from pane: PaneView, done: @escaping (Result<UInt16, DialError>) -> Void) {
+        hub.reach(pane.id, port: port, directly: machine(of: pane), done: done)
+    }
+
+    // The file is on another machine: fetch a copy, open that. A second click
+    // in the same pane replaces the first.
+    private func openFetched(_ path: String, pane: PaneView, as intent: LinkIntent) {
         let id = pane.id
-        let name = pane.meta.host
+        let machine = label(pane.meta)
         say(id, "fetching \(path)…")
 
-        hub.paneFile(id, .get, path: path) { [weak self] reply in
+        fetches[id]?.cancel()
+        let fetch = RemoteFetch(machine: whereabouts(pane.meta), ask: { [weak self] path, offset, done in
+            self?.hub.paneFile(id, .get, path: path, offset: offset, done: done)
+        }, progress: { [weak self] percent in
+            self?.say(id, "fetching \(path)… \(percent)%")
+        }, done: { [weak self] result in
             guard let self else { return }
-            guard let remote = reply.path, let data = reply.data else {
-                self.say(id, reply.error ?? PaneFileNote.timedOut)
-                return
-            }
+            self.fetches[id] = nil
 
-            do {
-                let copy = try Self.keepFetched(data, from: name, at: remote)
-                self.say(id, "a copy of \(name):\(remote)")
-                NSWorkspace.shared.open(copy)
-            } catch {
-                self.say(id, "\(error.localizedDescription)")
+            switch result {
+            case .failure(let why):
+                self.say(id, "\(path): \(why)")
+            case .success(let copy):
+                self.say(id, "a copy of \(machine):\(copy.remotePath)")
+                self.show(copy.file, as: intent)
             }
+        })
+        fetches[id] = fetch
+        fetch.start(path)
+    }
+
+    // MARK: Links a program opens
+
+    // `gh auth login` on a box with no screen. Straight through when you're
+    // looking at that pane, since you just ran it; anything else asks, so a
+    // remote machine can't throw tabs at you. Files are only ever previewed.
+    func programOpened(_ link: String, in id: PaneID, owner: String) {
+        guard let pane = anyPane(id) else { return }
+        if case .url(let url) = PaneLink.parse(link), !PaneLink.isWeb(url) { return }
+
+        let now = Date()
+        if isWatching(id), now.timeIntervalSince(lastProgramLink) > programLinkGap {
+            lastProgramLink = now
+            openLink(link, from: id, as: .preview)
+            return
+        }
+
+        // One question at a time: the rest of a burst is dropped.
+        guard let window, window.attachedSheet == nil else { return }
+
+        let from = [label(pane.meta), pane.displayName].filter { !$0.isEmpty }.joined(separator: " · ")
+        postNotice(id, title: nil, body: "Wants to open \(link.prefix(shownLinkMax))")
+        let alert = NSAlert()
+        alert.messageText = "Open a link from \(from)?"
+        alert.informativeText = String(link.prefix(shownLinkMax))
+        let open = alert.addButton(withTitle: "Open")
+        let refuse = alert.addButton(withTitle: "Don't Open")
+        // It lands while you're typing: Return or Space must not say yes.
+        open.keyEquivalent = ""
+        refuse.keyEquivalent = escapeKey
+        alert.window.initialFirstResponder = refuse
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .alertFirstButtonReturn else { return }
+
+            self.lastProgramLink = Date()
+            // The session may have been switched away from meanwhile.
+            self.withCanvas(owner) { self.openLink(link, from: id, as: .preview) }
         }
     }
 
-    // ~/Library/Caches/Grand Central Terminal/remote/<host>/<its path>
-    //
-    // Read-only, never executable, and quarantined like any download: a
-    // ⌘-click must not be a way for another machine to run something here.
-    private static func keepFetched(_ data: Data, from host: String, at remote: String) throws -> URL {
-        let fm = FileManager.default
-        var url = try fm.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-            .appendingPathComponent(cacheFolder)
-            .appendingPathComponent(PeerConfig.sanitizedName(host))
-        // The path is the other machine's word: no ".." gets to climb out.
-        for part in remote.split(separator: "/") where part != "." && part != ".." {
-            url.appendPathComponent(String(part))
+    private func isWatching(_ id: PaneID) -> Bool {
+        let focused = hud.focusedID == id || (cur === viewedCanvas && focusedID == id)
+        return NSApp.isActive && window?.isKeyWindow == true && focused
+    }
+
+    // MARK: Ports that forward themselves (`forward = "auto"`)
+
+    // A pane's ports, as its daemon last saw them. `old` nil: just attached.
+    func followPorts(from old: PaneMeta?, to new: PaneMeta) {
+        let had = Set(old?.ports ?? [])
+        let has = Set(new.ports ?? [])
+        if let old, old.ssh != new.ssh {
+            hub.releaseTunnels(new.id)
+        } else if !had.isSubset(of: has) {
+            hub.releaseTunnels(new.id, ports: had.subtracting(has))
         }
 
-        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? fm.removeItem(at: url)
-        guard fm.createFile(atPath: url.path, contents: data, attributes: [.posixPermissions: fetchedMode]) else {
-            throw DialError(description: "can't write \(url.path)")
-        }
+        // In an attached session every pane is its machine's.
+        let owner = hub.owner(of: new.id)
+        let host = owner == LocalHost ? new.host : owner
+        guard new.ssh == nil, GCTConfig.knownRemotes.first(where: { $0.name == host })?.forward == .auto else { return }
 
-        var values = URLResourceValues()
-        values.quarantineProperties = [
-            kLSQuarantineTypeKey as String: kLSQuarantineTypeOtherDownload,
-            kLSQuarantineAgentNameKey as String: quarantineAgent,
-        ]
-        try url.setResourceValues(values)
-        return url
+        let id = new.id
+        for port in has.subtracting(had) {
+            hub.reach(id, port: port, directly: nil) { [weak self] result in
+                switch result {
+                case .success(let local):
+                    self?.say(id, "localhost:\(local) → \(new.host):\(port)")
+                case .failure(let why):
+                    NSLog("[gct] forwarding \(new.host):\(port): \(why)")
+                }
+            }
+        }
     }
 }

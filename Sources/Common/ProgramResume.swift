@@ -37,13 +37,16 @@ public enum ProgramResume {
         private enum State: Equatable {
             case ground, esc, prefix(Int), body, bodyEsc
         }
-        private static let prefix: [UInt8] = Array("7577;".utf8)
+        private let prefix: [UInt8]
         private static let esc: UInt8 = 0x1b
         private var state = State.ground
         private var buf = [UInt8]()
         private var overflow = false
 
-        public init() {}
+        // `code`: the OSC number to look for; the working directory is 7.
+        public init(code: Int = 7577) {
+            prefix = Array("\(code);".utf8)
+        }
 
         public mutating func feed(_ data: Data) -> [[UInt8]] {
             var out = [[UInt8]]()
@@ -58,8 +61,8 @@ public enum ProgramResume {
                         state = byte == Self.esc ? .esc : .ground
                     }
                 case .prefix(let i):
-                    if byte == Self.prefix[i] {
-                        if i + 1 == Self.prefix.count {
+                    if byte == prefix[i] {
+                        if i + 1 == prefix.count {
                             state = .body
                             buf.removeAll(keepingCapacity: true)
                             overflow = false

@@ -27,6 +27,10 @@ final class Remote: @unchecked Sendable {
     var keymapToken: String?
     // The same for the command palette entries it published.
     var paletteToken: String?
+    // What its hello asked for; and when it last typed, to tell which of
+    // several canvases someone is sitting at. Both under the server lock.
+    var wants = Set<ClientWant>()
+    var lastInput = Date.distantPast
     init(conn: Conn, link: Link) { self.conn = conn; self.link = link }
 }
 
@@ -75,6 +79,8 @@ final class Server {
     private let peers: PeerSet
     // Scripts in <config>/autoload/, each its own `gctd lua` process.
     private let autoload: ScriptAutoload
+    // Ports and files on whatever machine a pane's program is on.
+    private let reach: PaneReach
     private var proxies = [String: [PaneID: RemotePane]]()
     // Slots promised to panes still being made (worktree, spawn, peer). Not in
     // `panes` yet, so a concurrent create would otherwise land on top of them.
@@ -102,9 +108,11 @@ final class Server {
         net?.setToken(token)
         self.peers = PeerSet(ownerID: daemonID, net: net)
         self.autoload = ScriptAutoload(sock: sockPath, statePath: statePath)
+        self.reach = PaneReach(net: net)
     }
 
     func run() {
+        Shims.install()
         // Existing panes from a previous life: respawn their shells.
         // Groups restore with members pruned to live panes.
         let saved = state.load()
@@ -117,6 +125,8 @@ final class Server {
         for meta in saved.panes {
             var fresh = meta
             fresh.exited = false
+            fresh.ssh = nil
+            fresh.ports = nil
             let grid = cells.terminalGrid(rect: fresh.rect, hud: fresh.hud)
             // Proxy panes keep their slot; the peer link re-attaches them.
             if fresh.host != LocalHost {
@@ -302,6 +312,7 @@ final class Server {
                 return
             }
             remote.trusted = true
+            note(remote, h)
             if let owner = h.owner {
                 remote.peerOwner = owner
                 joinPeer(remote)
@@ -329,6 +340,7 @@ final class Server {
         }
         switch frame.tag {
         case .hello, .listPanes:
+            if frame.tag == .hello, let h: Hello = frame.decode() { note(remote, h) }
             _ = remote.conn.send(tag: .welcome, json: welcomePayload(for: remote))
 
         case .killDaemon:
@@ -341,6 +353,14 @@ final class Server {
         case .paneFile:
             guard let req: PaneFile = frame.decode() else { return }
             servePaneFile(remote, req)
+
+        case .openTunnel:
+            guard let req: OpenTunnel = frame.decode() else { return }
+            openTunnel(remote, req)
+
+        case .openLink:
+            guard let req: OpenLink = frame.decode() else { return }
+            openLink(remote, req)
 
         case .createPane:
             guard let req: CreatePane = frame.decode() else { return }
@@ -389,6 +409,7 @@ final class Server {
             guard let id = frame.paneID else { return }
             lock.lock()
             let pane = paneLocked(id, for: remote)
+            remote.lastInput = Date()
             lock.unlock()
             pane?.writeStdin(frame.data)
 
@@ -1285,11 +1306,19 @@ final class Server {
     private func fanOut(pane: Pane, data: Data) {
         // Only the pane's reader thread feeds its scanner, outside the lock.
         let reports = pane.resumeToken == nil ? [] : pane.resumeScanner.feed(data)
+        lock.lock()
+        let inSSH = pane.meta.ssh != nil
+        lock.unlock()
+        let cwds = inSSH ? pane.cwdScanner.feed(data) : []
         // Ring append and target pick share the lock with attach's
         // snapshot: each chunk is either replayed or sent live, never both.
         lock.lock()
         pane.ring.append(data)
         for body in reports { applyResumeLocked(pane, body) }
+        // "file://box/home/me": where the shell on the far side is.
+        if let cwd = cwds.last.flatMap({ URL(string: String(decoding: $0, as: UTF8.self)) })?.path, !cwd.isEmpty {
+            pane.sshCwd = cwd
+        }
         var targets = [Remote]()
         // Guest bytes go to the owning peer's link, session bytes to UI clients.
         let audience = pane.meta.guestOf == nil ? remotes : peerRemotes
@@ -1373,6 +1402,7 @@ final class Server {
         let pruned = prunePaneLocked(id)
         scheduleSaveLocked()
         lock.unlock()
+        reach.release(id)
         // The reader thread unblocks with EIO once the shell dies; its
         // paneDied becomes a no-op (untracked), so broadcast here.
         pane.terminate()
@@ -1424,6 +1454,7 @@ final class Server {
         scheduleSaveLocked()
         lock.unlock()
 
+        reach.release(pane.id)
         announceExit(pane.id, status)
         for g in pruned.touched { broadcast(tag: .groupMeta, json: g) }
         for gid in pruned.emptied { broadcast(tag: .groupExit, json: GroupRef(id: gid)) }
@@ -1488,7 +1519,7 @@ final class Server {
                     pane.meta.cwd = cwd
                     changed = true
                 }
-                if pane.pollContext() { changed = true }
+                if pollContextLocked(pane) { changed = true }
                 // A record whose owner is gone cannot be resumed. Owners that
                 // exited just now still count (see ResumeGrace).
                 if pane.resume != nil, expireResumeOwnerLocked(pane) { dirty = true }
@@ -1511,7 +1542,7 @@ final class Server {
                 pane.meta.cwd = cwd
                 changed = true
             }
-            if pane.pollContext() { changed = true }
+            if pollContextLocked(pane) { changed = true }
             if changed { guestUpdates.append(pane.meta) }
         }
         let expired = expiredGuestsLocked()
@@ -1536,7 +1567,56 @@ final class Server {
         }
         peers.pollConfig()
         sweepKept()
+        watchPorts()
         autoload.poll()
+    }
+
+    // A pane that left an ssh, or entered another, left its tunnels behind.
+    private func pollContextLocked(_ pane: Pane) -> Bool {
+        let was = pane.meta.ssh
+        let changed = pane.pollContext()
+        if pane.meta.ssh != was { reach.release(pane.id) }
+        return changed
+    }
+
+    // Ports for the clients that forward them (ClientWant.ports). With none
+    // connected this costs nothing: no pane is looked at.
+    private static let ticksPerPortScan = 4
+    private var portTicks = 0
+
+    private func watchPorts() {
+        portTicks += 1
+        guard portTicks % Self.ticksPerPortScan == 0 else { return }
+
+        lock.lock()
+        let session = remotes.contains { $0.wants.contains(.ports) } ? Array(panes.values) : []
+        let owners = Set(peerRemotes.filter { $0.wants.contains(.ports) }.compactMap(\.peerOwner))
+        let hosted = guests.values.filter { $0.meta.guestOf.map(owners.contains) == true }
+        lock.unlock()
+        let watched = (session + hosted).filter { $0.pid > 0 && !$0.exited }
+        guard !watched.isEmpty else { return }
+
+        // Unlocked: this walks the whole process table.
+        let found = ListenPorts.scan(watched.map(\.pid))
+
+        lock.lock()
+        var changed = [PaneMeta]()
+        for pane in watched {
+            let ports = found[pane.pid] ?? []
+            guard ports != pane.meta.ports ?? [] else { continue }
+
+            pane.meta.ports = ports
+            changed.append(pane.meta)
+        }
+        lock.unlock()
+
+        for meta in changed {
+            guard let owner = meta.guestOf else {
+                broadcast(tag: .paneMeta, json: meta)
+                continue
+            }
+            sendToPeers(owner: owner, tag: .paneMeta, json: meta)
+        }
     }
 
     // Ended keep-open panes older than keep-open-ttl get closed. The
@@ -1633,34 +1713,77 @@ final class Server {
         exit(0)
     }
 
-    // A file to or from the machine a pane runs on: this one, or the peer
-    // that hosts its pty.
-    //
-    //   canvas ─paneFile─► here ─┬─ local pane ─► PaneFiles (this disk)
-    //                            └─ proxy pane ─► peer link ─► that daemon's PaneFiles
-    private func servePaneFile(_ remote: Remote, _ req: PaneFile) {
-        lock.lock()
-        let pane = paneLocked(req.id, for: remote)
-        let cwd = pane?.meta.cwd
-        lock.unlock()
+    private func note(_ remote: Remote, _ hello: Hello) {
+        lock.lock(); defer { lock.unlock() }
+        remote.wants = Set(hello.wants.compactMap(ClientWant.init(rawValue:)))
+    }
 
-        guard let pane, let cwd else {
-            _ = remote.conn.send(tag: .fileReply, json: FileReply(reqID: req.reqID, error: "no such pane"))
-            return
-        }
+    // MARK: Reach (the machine a pane's program is on)
+
+    private func machine(of id: PaneID, for remote: Remote) -> PaneMachine? {
+        lock.lock(); defer { lock.unlock() }
+        guard let pane = paneLocked(id, for: remote) else { return nil }
 
         if let proxy = pane as? RemotePane {
-            proxy.file(req) { reply in
-                _ = remote.conn.send(tag: .fileReply, json: reply)
-            }
+            return .peer(proxy)
+        }
+        guard let dest = pane.meta.ssh else { return .here(cwd: pane.meta.cwd) }
+
+        return .ssh(dest: dest, cwd: pane.sshCwd, localCwd: pane.meta.cwd)
+    }
+
+    private func servePaneFile(_ remote: Remote, _ req: PaneFile) {
+        guard let machine = machine(of: req.id, for: remote) else {
+            _ = remote.conn.send(tag: .fileReply, json: FileReply(reqID: req.reqID, error: Self.noPane))
             return
         }
 
-        // Off the read thread: a big file must not hold up this client's keys.
-        DispatchQueue.global().async {
-            _ = remote.conn.send(tag: .fileReply, json: PaneFiles.serve(req, cwd: cwd))
+        reach.file(machine, req) { reply in
+            _ = remote.conn.send(tag: .fileReply, json: reply)
         }
     }
+
+    private func openTunnel(_ remote: Remote, _ req: OpenTunnel) {
+        guard let machine = machine(of: req.id, for: remote) else {
+            _ = remote.conn.send(tag: .tunnelReply, json: TunnelReply(reqID: req.reqID, error: Self.noPane))
+            return
+        }
+
+        reach.tunnel(machine, req) { reply in
+            _ = remote.conn.send(tag: .tunnelReply, json: reply)
+        }
+    }
+
+    // `gctd browse` in a pane: hand the link to whoever is looking at it.
+    private func openLink(_ remote: Remote, _ req: OpenLink) {
+        lock.lock()
+        let pane = panes[req.id] ?? guests[req.id]
+        lock.unlock()
+        guard remote.peerOwner == nil, let pane else {
+            _ = remote.conn.send(tag: .errorReply, json: ErrorReply(message: Self.noPane))
+            return
+        }
+        guard relayLink(req, of: pane) else {
+            _ = remote.conn.send(tag: .errorReply, json: ErrorReply(message: "no canvas is watching this pane"))
+            return
+        }
+
+        _ = remote.conn.send(tag: .linkTaken, json: req)
+    }
+
+    // One canvas, not all of them: the one last typed at, or every Mac with
+    // this session open would pop a browser. False when there is none.
+    private func relayLink(_ req: OpenLink, of pane: Pane) -> Bool {
+        lock.lock()
+        let owner = pane.meta.guestOf
+        let audience = owner == nil ? remotes : peerRemotes.filter { $0.peerOwner == owner }
+        let viewer = audience.filter { $0.wants.contains(.links) }.max { $0.lastInput < $1.lastInput }
+        lock.unlock()
+        guard let viewer else { return false }
+
+        return viewer.conn.send(tag: .linkRelay, json: req)
+    }
+    private static let noPane = "no such pane"
 
     // MARK: Guests (this daemon hosts a pty for a peer's session)
 
@@ -1724,6 +1847,8 @@ final class Server {
     // False when it was already retired (close and exit race).
     private func retireGuestLocked(_ pane: Pane) -> Bool {
         guard guests.removeValue(forKey: pane.id) != nil else { return false }
+
+        reach.release(pane.id)
 
         reaping.append(pane)
         for r in peerRemotes {
@@ -1966,12 +2091,22 @@ extension Server: PeerLinkDelegate {
             return
         }
 
+        // Its program moved machines, or stopped serving: so did the tunnels.
+        let gone = Set(proxy.meta.ports ?? []).subtracting(meta.ports ?? [])
+        if proxy.meta.ssh != meta.ssh {
+            reach.release(proxy.id)
+        } else if !gone.isEmpty {
+            reach.release(proxy.id, ports: gone)
+        }
+
         // Only what the peer observes; slot, name and groups are ours.
         proxy.meta.cwd = meta.cwd
         proxy.meta.proc = meta.proc
         proxy.meta.title = meta.title
         proxy.meta.repoRoot = meta.repoRoot
         proxy.meta.worktree = meta.worktree
+        proxy.meta.ssh = meta.ssh
+        proxy.meta.ports = meta.ports
         let updated = proxy.meta
         scheduleSaveLocked()
         lock.unlock()
@@ -1985,5 +2120,18 @@ extension Server: PeerLinkDelegate {
         guard let proxy else { return }
 
         paneDied(proxy, code: code)
+    }
+
+    // A program in a guest pane opened a link: pass it to our canvas, under
+    // the id the pane has here.
+    func peerLink(_ link: PeerLink, _ req: OpenLink) {
+        lock.lock()
+        let proxy = proxies[link.host.name]?[req.id]
+        lock.unlock()
+        guard let proxy else { return }
+
+        if !relayLink(OpenLink(id: proxy.id, link: req.link), of: proxy) {
+            log("\(link.host.name) wants to open \(req.link), but no canvas is up")
+        }
     }
 }

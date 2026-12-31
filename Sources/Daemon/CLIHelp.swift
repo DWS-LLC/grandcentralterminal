@@ -102,6 +102,7 @@ let commandHelp: [CommandHelp] = [
                 summary: "localhost here to localhost:<port> on another machine; prints the local end",
                 notes: """
                 <host> is a [host.<name>], a ticket (with --token) or an ssh destination.
+                The local port is <port> too when it's free here, else any.
                 Prints localhost:<port> and holds the tunnel open until ^C: a dev
                 server on that machine opens in a browser on this one. It rides the
                 same link as everything else: gctnet for a ticket, `ssh -L` for ssh.
@@ -142,6 +143,12 @@ let commandHelp: [CommandHelp] = [
                 summary: "scrollback snapshot (id prefix, name, or self)"),
     CommandHelp(name: "send", synopsis: "send <pane> [text]... [--no-newline] [--paste]",
                 summary: "type text into a pane (presses Enter after; --no-newline to skip; --paste brackets it; \\xHH/\\e/\\n/\\t escapes; no text reads stdin)"),
+    CommandHelp(name: "browse", synopsis: "browse <url | file>",
+                summary: "open a link or a file on the machine showing this pane",
+                notes: """
+                In remote panes $BROWSER, xdg-open and open already end up here. The canvas
+                asks first unless you're looking at the pane. Files open as a preview.
+                """),
     CommandHelp(name: "notify", synopsis: "notify <pane> [title=..] <text>...  |  notify <pane> --hook",
                 summary: "desktop notification, click focuses the pane (--hook: Claude Code hook payload on stdin)"),
     CommandHelp(name: "close", synopsis: "close <pane>",

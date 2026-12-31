@@ -49,6 +49,25 @@ final class PaneLinkTests: XCTestCase {
                        "http://localhost:54321/app?q=1#top")
     }
 
+    // Same number: 127.0.0.1 and localhost are different origins, leave it be.
+    func testATunnelOnTheSamePortLeavesTheURLAlone() {
+        let url = URL(string: "http://127.0.0.1:3000/app")!
+        XCTAssertEqual(PaneLink.tunneled(url, localPort: 3000), url)
+        XCTAssertEqual(PaneLink.tunneled(URL(string: "http://0.0.0.0:3000/")!, localPort: 3000)?.absoluteString,
+                       "http://localhost:3000/")
+        XCTAssertEqual(PaneLink.tunneled(URL(string: "http://[::1]:3000/")!, localPort: 3000)?.absoluteString,
+                       "http://localhost:3000/")
+    }
+
+    func testSignInPagesNameTheirWayBack() {
+        func port(_ s: String) -> UInt16? { PaneLink.callbackPort(URL(string: s)!) }
+        XCTAssertEqual(port("https://idp.dev/auth?a=1&redirect_uri=http%3A%2F%2Flocalhost%3A8085%2Fcb"), 8085)
+        XCTAssertEqual(port("https://idp.dev/auth?redirect_uri=http%3A%2F%2F127.0.0.1%3A9999"), 9999)
+        XCTAssertNil(port("https://idp.dev/auth?redirect_uri=https%3A%2F%2Fapp.dev%2Fcb"))
+        XCTAssertNil(port("https://idp.dev/auth"))
+        XCTAssertNil(port("http://localhost:3000/?next=http%3A%2F%2Flocalhost%3A1"))
+    }
+
     func testShellWords() {
         XCTAssertEqual(ShellWord.quote("/tmp/a-b_c.png"), "/tmp/a-b_c.png")
         XCTAssertEqual(ShellWord.quote("/tmp/my shot.png"), "'/tmp/my shot.png'")

@@ -6,7 +6,7 @@
 
 import Foundation
 
-public let ProtoVersion: UInt16 = 13
+public let ProtoVersion: UInt16 = 14
 // First protocol revision whose daemon understands MsgTag.arrangePanes.
 public let ArrangeProtoVersion: UInt16 = 2
 // First protocol revision whose daemon understands MsgTag.layoutPolicy.
@@ -42,6 +42,12 @@ public let FileProtoVersion: UInt16 = 13
 // First protocol revision whose daemon opens a pane in a branch's git
 // worktree (CreatePane.worktree).
 public let WorktreeProtoVersion: UInt16 = 13
+// First protocol revision whose daemon finds the machine behind a pane, typed
+// ssh included, and opens tunnels to it (MsgTag.openTunnel); sends a file in
+// chunks (PaneFile.offset); and relays links programs open (MsgTag.openLink).
+public let ReachProtoVersion: UInt16 = 14
+// What a `get` returns per chunk. Small, because keystrokes share the link.
+public let PaneFileChunkBytes = 1 << 20
 // Most a file request carries: one frame, base64 in JSON, under Conn's 32 MiB.
 public let PaneFileMaxBytes = 16 << 20
 
@@ -89,6 +95,8 @@ public enum MsgTag: UInt8 {
     case setHud      = 31 // JSON SetHud (lock a pane to the screen, or release it)
     case netQuery    = 32 // JSON NetQuery (local socket only: ticket, relays, token)
     case paneFile    = 33 // JSON PaneFile (a file to or from the pane's machine)
+    case openTunnel  = 34 // JSON OpenTunnel (reach a port on the pane's machine)
+    case openLink    = 35 // JSON OpenLink (a program in a pane wants this opened)
 
     // daemon -> client
     case welcome     = 64 // JSON Welcome
@@ -112,6 +120,9 @@ public enum MsgTag: UInt8 {
     case event         = 82 // JSON PaneEvent (to subscribers only)
     case netInfo       = 83 // JSON NetInfo (reply to netQuery)
     case fileReply     = 84 // JSON FileReply (reply to paneFile)
+    case tunnelReply   = 85 // JSON TunnelReply (reply to openTunnel)
+    case linkRelay     = 86 // JSON OpenLink (to one client that asked: ClientWant.links)
+    case linkTaken     = 87 // JSON OpenLink (reply to openLink: a canvas has it)
 }
 
 // What the canvas saw that the daemon can't: a bell, a title, a notification
@@ -236,8 +247,12 @@ public struct PaneFile: Codable, Sendable {
     public var op: FileOp
     public var path: String  // put: a file name. get: a path as the pane printed it (relative = from its cwd)
     public var data: Data?   // put: the bytes
-    public init(id: PaneID, reqID: String, op: FileOp, path: String, data: Data? = nil) {
+    // get: send one chunk from here (PaneFileChunkBytes at most). Nil, or a
+    // daemon before ReachProtoVersion: the whole file in one reply.
+    public var offset: UInt64?
+    public init(id: PaneID, reqID: String, op: FileOp, path: String, data: Data? = nil, offset: UInt64? = nil) {
         self.id = id; self.reqID = reqID; self.op = op; self.path = path; self.data = data
+        self.offset = offset
     }
 }
 
@@ -246,9 +261,56 @@ public struct FileReply: Codable, Sendable {
     public var path: String?   // where the file is on the pane's machine
     public var data: Data?     // get: the bytes
     public var error: String?  // why not; then nothing else is set
-    public init(reqID: String, path: String? = nil, data: Data? = nil, error: String? = nil) {
+    // Chunked get only: the whole file's size, and a stamp that changes when
+    // the file does, so two halves of different versions never get glued.
+    public var size: UInt64?
+    public var stamp: String?
+    public init(reqID: String, path: String? = nil, data: Data? = nil, error: String? = nil,
+                size: UInt64? = nil, stamp: String? = nil) {
         self.reqID = reqID; self.path = path; self.data = data; self.error = error
+        self.size = size; self.stamp = stamp
     }
+}
+
+// "Port 3000, as the program in this pane sees it." The reply is a port on the
+// answering daemon's own localhost. Each daemon resolves one hop and asks the
+// next, so a pane three machines away works like one next door:
+//
+//   canvas ─► gctd ─┬─ pty here              ─► 3000 itself
+//                   ├─ pty here, in ssh box  ─► ssh -L to box
+//                   └─ pty on a peer         ─► ask it, then tunnel to its answer
+public struct OpenTunnel: Codable, Sendable {
+    public var id: PaneID
+    public var reqID: String
+    public var port: UInt16
+    public var local: UInt16?  // listen on this one if it's free; nil = any
+    public init(id: PaneID, reqID: String, port: UInt16, local: UInt16? = nil) {
+        self.id = id; self.reqID = reqID; self.port = port; self.local = local
+    }
+}
+
+public struct TunnelReply: Codable, Sendable {
+    public var reqID: String
+    public var port: UInt16?
+    public var error: String?  // why not; then port is nil
+    public init(reqID: String, port: UInt16? = nil, error: String? = nil) {
+        self.reqID = reqID; self.port = port; self.error = error
+    }
+}
+
+// A program ran `xdg-open <link>` (or $BROWSER) in a pane whose screen is on
+// another machine. `link` is an http(s) URL or an absolute path there.
+public struct OpenLink: Codable, Sendable {
+    public var id: PaneID
+    public var link: String
+    public init(id: PaneID, link: String) { self.id = id; self.link = link }
+}
+
+// What a client asks for in its hello. A client that didn't ask never gets
+// the frames: an older one hangs up on a tag it doesn't know.
+public enum ClientWant: String, Codable, Sendable {
+    case links  // MsgTag.linkRelay: it has a browser and a screen
+    case ports  // PaneMeta.ports: it forwards them, so watch for them
 }
 
 public struct Hello: Codable, Sendable {
@@ -259,15 +321,20 @@ public struct Hello: Codable, Sendable {
     // Set by a peer daemon (its stable id): the link hosts guest panes for
     // that owner instead of viewing the session. Nil = a UI/CLI client.
     public var owner: String?
-    public init(version: UInt16 = ProtoVersion, token: String? = nil, owner: String? = nil) {
+    // ClientWant raw values; one this build doesn't know is ignored.
+    public var wants: [String]
+    public init(version: UInt16 = ProtoVersion, token: String? = nil, owner: String? = nil,
+                wants: Set<ClientWant> = []) {
         self.version = version; self.token = token; self.owner = owner
+        self.wants = wants.map(\.rawValue)
     }
-    enum CodingKeys: String, CodingKey { case version, token, owner }
+    enum CodingKeys: String, CodingKey { case version, token, owner, wants }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         version = try c.decodeIfPresent(UInt16.self, forKey: .version) ?? ProtoVersion
         token = try c.decodeIfPresent(String.self, forKey: .token)
         owner = try c.decodeIfPresent(String.self, forKey: .owner)
+        wants = try c.decodeIfPresent([String].self, forKey: .wants) ?? []
     }
 }
 
@@ -464,6 +531,10 @@ public struct PaneMeta: Codable, Sendable {
     public var exe: String?       // path of that command's executable; feeds the titlebar icon
     public var repoRoot: String?  // git work tree containing cwd
     public var worktree: String?  // branch, only for a linked worktree
+    public var ssh: String?       // the pane is in an `ssh` someone typed: where to
+    // TCP ports the pane's processes listen on, while a client asked
+    // (ClientWant.ports). Nil = nobody did.
+    public var ports: [UInt16]?
     public var parent: PaneID?    // pane that spawned this one (gctd open)
     // Guest pane: a pty hosted for the peer daemon with this id; it has no
     // place in this daemon's own layout. Decodes missing as nil.
@@ -484,7 +555,7 @@ public struct PaneMeta: Codable, Sendable {
     }
     enum CodingKeys: String, CodingKey {
         case id, rect, name, cwd, host, title, exited, floating
-        case proc, exe, repoRoot, worktree, parent, guestOf, offline, hud, manuallyPlaced
+        case proc, exe, repoRoot, worktree, ssh, ports, parent, guestOf, offline, hud, manuallyPlaced
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -501,6 +572,8 @@ public struct PaneMeta: Codable, Sendable {
         exe = try c.decodeIfPresent(String.self, forKey: .exe)
         repoRoot = try c.decodeIfPresent(String.self, forKey: .repoRoot)
         worktree = try c.decodeIfPresent(String.self, forKey: .worktree)
+        ssh = try c.decodeIfPresent(String.self, forKey: .ssh)
+        ports = try c.decodeIfPresent([UInt16].self, forKey: .ports)
         parent = try c.decodeIfPresent(PaneID.self, forKey: .parent)
         guestOf = try c.decodeIfPresent(String.self, forKey: .guestOf)
         offline = try c.decodeIfPresent(Bool.self, forKey: .offline) ?? false

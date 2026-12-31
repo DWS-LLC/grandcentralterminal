@@ -1142,6 +1142,9 @@ case "bridge":
 case "tunnel":
     runTunnel(rest)
 
+case "browse":
+    runBrowse(rest)
+
 case "stats":
     runStats(rest)
 

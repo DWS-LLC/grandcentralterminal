@@ -258,9 +258,10 @@ impl Node {
     }
 
     // localhost:<local> here ─► localhost:<remote_port> on the daemon.
-    pub async fn forward(self: &Arc<Self>, t: Ticket, token: String, remote_port: u16) -> Result<u16, String> {
+    // `want` is the local port to listen on; 0 = any free one.
+    pub async fn forward(self: &Arc<Self>, t: Ticket, token: String, remote_port: u16, want: u16) -> Result<u16, String> {
         self.connection(&t, &token).await?;
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.map_err(|e| e.to_string())?;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, want)).await.map_err(|e| e.to_string())?;
         let local = listener.local_addr().map_err(|e| e.to_string())?.port();
 
         let node = self.clone();
@@ -694,7 +695,7 @@ mod tests {
             sock.write_all(b"hello from remote").await.unwrap();
         });
 
-        let local = c.forward(ticket(&s), TOKEN.into(), dev_port).await.unwrap();
+        let local = c.forward(ticket(&s), TOKEN.into(), dev_port, 0).await.unwrap();
         let mut sock = TcpStream::connect((Ipv4Addr::LOCALHOST, local)).await.unwrap();
         let mut got = vec![0; 17];
         sock.read_exact(&mut got).await.unwrap();

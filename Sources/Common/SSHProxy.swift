@@ -83,6 +83,43 @@ private func freeLoopbackPort() -> UInt16? {
     return bound ? UInt16(bigEndian: addr.sin_port) : nil
 }
 
+/// Whether `localhost:<port>` is ours to take. Asks ::1 too: a dev server on
+/// [::1]:3000 alone would still win the browser's "localhost:3000" over a
+/// tunnel on 127.0.0.1:3000.
+func loopbackFree(_ port: UInt16) -> Bool {
+    guard !loopbackAnswers(port), !loopback6Answers(port) else { return false }
+
+    let fd = socket(AF_INET, sockStream, 0)
+    guard fd >= 0 else { return false }
+    defer { _ = closeSocket(fd) }
+
+    var addr = loopbackAddress(port: port)
+    return withUnsafePointer(to: &addr) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+        }
+    }
+}
+
+private func loopback6Answers(_ port: UInt16) -> Bool {
+    let fd = socket(AF_INET6, sockStream, 0)
+    guard fd >= 0 else { return false }
+    defer { _ = closeSocket(fd) }
+
+    var addr = sockaddr_in6()
+#if canImport(Darwin)
+    addr.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+#endif
+    addr.sin6_family = sa_family_t(AF_INET6)
+    addr.sin6_port = port.bigEndian
+    addr.sin6_addr = in6addr_loopback
+    return withUnsafePointer(to: &addr) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) == 0
+        }
+    }
+}
+
 private func loopbackAnswers(_ port: UInt16) -> Bool {
     let fd = socket(AF_INET, sockStream, 0)
     guard fd >= 0 else { return false }
@@ -109,8 +146,9 @@ public final class SSHForward {
     public var alive: Bool { process.isRunning }
 
     /// Nil when ssh can't start or the forward isn't up within 10s.
-    public init?(_ dest: String, remotePort: UInt16) {
-        guard let local = freeLoopbackPort() else { return nil }
+    /// `localPort`: the one to listen on; 0 = any free one.
+    public init?(_ dest: String, remotePort: UInt16, localPort: UInt16 = 0) {
+        guard let local = localPort == 0 ? freeLoopbackPort() : localPort else { return nil }
         port = local
 
         process.executableURL = URL(fileURLWithPath: sshPath)
@@ -120,6 +158,7 @@ public final class SSHForward {
             "-o", "ExitOnForwardFailure=yes",
             "-o", "ConnectTimeout=\(sshConnectTimeoutSecs)",
             "-o", "ServerAliveInterval=15",
+            "-o", "RemoteCommand=none",
             "-L", "127.0.0.1:\(local):127.0.0.1:\(remotePort)",
         ] + dest.split(whereSeparator: \.isWhitespace).map(String.init) + ["--", holdCommand]
         process.standardInput = hold

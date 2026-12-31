@@ -14,6 +14,7 @@ extension CanvasView: CanvasConnDelegate {
             refreshCellMetrics(owner: owner, force: true)
             for meta in mappedPanes {
                 makePaneView(meta)
+                followPorts(from: nil, to: meta)
             }
             for g in mappedGroups {
                 groupMetas[g.id] = g
@@ -72,6 +73,7 @@ extension CanvasView: CanvasConnDelegate {
     func connPaneMeta(_ meta: PaneMeta, owner: String) {
         withCanvas(owner) {
             let m = hub.inboundPane(meta, owner: owner)
+            followPorts(from: anyPane(m.id)?.meta, to: m)
             if applyHudMeta(m) == .taken { return }
 
             // Our own zoom movePane echoes back here: the zoomed pane's frame
@@ -181,6 +183,12 @@ extension CanvasView: CanvasConnDelegate {
             return
         }
         canvas.peers[at] = peer
+    }
+
+    func connOpenLink(_ req: OpenLink, owner: String) {
+        withCanvas(owner) {
+            programOpened(req.link, in: hub.localPane(remote: req.id, owner: owner), owner: owner)
+        }
     }
 
     func connGroupExit(_ id: GroupID, owner: String) {
@@ -560,10 +568,12 @@ extension CanvasView: GhosttyAppDelegate {
     }
 
     func surfaceLink(_ host: SurfaceHost, _ url: String?) {
-        anyPane(host.paneID)?.linkPreview = url
+        let pane = anyPane(host.paneID)
+        pane?.linkPreview = url
+        pane?.hoveredLink = url
     }
 
     func surfaceOpen(_ host: SurfaceHost, _ url: String) {
-        openLink(url, from: host.paneID)
+        openLink(url, from: host.paneID, as: host.clickIntent)
     }
 }

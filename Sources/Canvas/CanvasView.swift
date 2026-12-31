@@ -285,6 +285,11 @@ final class CanvasView: NSView {
     private var hoverID: PaneID?
     // Pane whose link set the hand cursor (see surfacePointer).
     var linkPane: PaneID?
+    // Quick Look, files on their way here, and when a program last opened a
+    // link by itself (see CanvasLinks).
+    let preview = LinkPreview()
+    var fetches = [PaneID: RemoteFetch]()
+    var lastProgramLink = Date.distantPast
     // ⌘ keys (left, right): their release disarms links too.
     private static let cmdKeyCodes: Set<UInt16> = [0x37, 0x36]
 
@@ -2924,6 +2929,7 @@ final class CanvasView: NSView {
         case .reloadConfig: reloadConfig()
         case .nextSession: nextSession()
         case .connectToSession: connectToSession()
+        case .previewLink: previewHovered()
         case .relaxLayout: compactWorkspace()
         case .explainWorkspace: explainWorkspace()
         case .commandGroupAssign1, .commandGroupRecall1,
@@ -3479,6 +3485,7 @@ final class CanvasView: NSView {
     }
 
     func removePane(_ id: PaneID) {
+        fetches.removeValue(forKey: id)?.cancel()
         programStatus.remove(id)
         arrange.forget(id)
         notices.forget(id)

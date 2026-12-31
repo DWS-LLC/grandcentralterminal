@@ -98,9 +98,10 @@ public final class NetNode: @unchecked Sendable {
     }
 
     /// localhost:<returned> here ─► localhost:<remotePort> on that machine.
-    public func forward(ticket: String, token: String, remotePort: UInt16) throws -> UInt16 {
+    /// `localPort`: the one to listen on; 0 = any free one.
+    public func forward(ticket: String, token: String, remotePort: UInt16, localPort: UInt16 = 0) throws -> UInt16 {
         var err: UnsafeMutablePointer<CChar>?
-        var local: UInt16 = 0
+        var local = localPort
         guard gctnet_forward(handle, ticket, token, remotePort, &local, &err) == 0 else {
             throw NetError(description: Self.take(err) ?? "forward failed")
         }

@@ -4,14 +4,29 @@
 
 import Foundation
 
+// `forward` in [host.<name>]: when a port there gets a tunnel here.
+public enum PortForwarding: String, Sendable {
+    case click  // when you open a link to it
+    case auto   // as soon as a pane's program listens on it
+}
+
 public struct PeerHost: Equatable, Sendable {
     public var name: String    // [host.<name>] label
     public var ticket: String  // "gct1…" from `gctd ticket` there: an iroh link
     public var token: String
     public var ssh: String     // ssh destination for `gctd bridge`, when there's no ticket
 
-    public init(name: String, ticket: String = "", token: String = "", ssh: String = "") {
+    public var forward: PortForwarding
+
+    public init(name: String, ticket: String = "", token: String = "", ssh: String = "",
+                forward: PortForwarding = .click) {
         self.name = name; self.ticket = ticket; self.token = token; self.ssh = ssh
+        self.forward = forward
+    }
+
+    // What a link to this host asks its daemon for.
+    public var wants: Set<ClientWant> {
+        forward == .auto ? [.links, .ports] : [.links]
     }
 
     public var address: RemoteAddress? {
@@ -56,7 +71,8 @@ public enum PeerConfig {
             let ssh = vals["ssh"]?.trimmingCharacters(in: .whitespaces) ?? ""
             guard !name.isEmpty, !ticket.isEmpty || !ssh.isEmpty else { continue }
 
-            out.append(PeerHost(name: name, ticket: ticket, token: vals["token"] ?? "", ssh: ssh))
+            out.append(PeerHost(name: name, ticket: ticket, token: vals["token"] ?? "", ssh: ssh,
+                                forward: vals["forward"].flatMap(PortForwarding.init(rawValue:)) ?? .click))
         }
         return out.sorted { $0.name < $1.name }
     }

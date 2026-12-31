@@ -316,6 +316,7 @@ enum GCTAction: String, CaseIterable {
     case explainWorkspace = "explain-workspace"
     case nextSession = "next-session"
     case connectToSession = "connect-to-session"
+    case previewLink = "preview-link"
     case commandPalette = "command-palette"
     case commandGroupAssign1 = "command-group-assign-1"
     case commandGroupAssign2 = "command-group-assign-2"
@@ -795,7 +796,8 @@ struct GCTConfig {
         cfg.remotes = PeerConfig.hosts(in: t).map { h in
             GCTRemoteHost(name: h.name, ticket: h.ticket,
                           token: h.token, ssh: h.ssh,
-                          color: modeColor(t["host." + h.name] ?? [:], "color"))
+                          color: modeColor(t["host." + h.name] ?? [:], "color"),
+                          forward: h.forward)
         }
         return cfg
     }
@@ -872,6 +874,7 @@ struct GCTConfig {
             .reloadConfig: KeySequence("cmd+shift+r")!,
             .relaxLayout: KeySequence("cmd+shift+a")!,
             .nextSession: KeySequence("cmd+shift+e")!,
+            .previewLink: KeySequence("cmd+y")!,
             .commandPalette: KeySequence("cmd+shift+p")!,
             .commandGroupAssign1: KeySequence("cmd+shift+1")!,
             .commandGroupRecall1: KeySequence("cmd+1")!,
@@ -1254,6 +1257,7 @@ struct GCTConfig {
     # ticket = "gct1…"
     # token = "s3cret"
     # color = "#f59e0b"
+    # forward = "auto"    # tunnel ports as programs open them; default "click"
     # [host.serenity]
     # ssh = "me@serenity"
     """
@@ -1266,8 +1270,9 @@ struct GCTRemoteHost: Equatable {
     var token: String = ""
     var ssh: String = ""   // ssh destination when there's no ticket ("user@box", "-J bastion box")
     var color = GCTModeColor() // hex like "#f59e0b"; unset = auto from palette
+    var forward = PortForwarding.click // when its ports get a tunnel here
 
-    var peer: PeerHost { PeerHost(name: name, ticket: ticket, token: token, ssh: ssh) }
+    var peer: PeerHost { PeerHost(name: name, ticket: ticket, token: token, ssh: ssh, forward: forward) }
     var address: RemoteAddress? { peer.address }
     // For logs and titles: "gct1abcdef…4f2a1c", "ssh user@box".
     var shown: String { address?.shown ?? name }

@@ -158,12 +158,22 @@ canvas ─► local gctd ─ your session ─┬─ local pty
 ## Paste, links and ports
 
 A remote pane's program runs there; your clipboard, browser and Finder are
-here. Three things cross that gap for you:
+here. These cross that gap for you:
 
 ```
-⌘V       an image, copied files ─► put on that machine ─► the path is pasted
-⌘-click  http://localhost:3000  ─► tunnel ─► http://localhost:54321 opens here
-⌘-click  src/shot.png:12        ─► found from the pane's cwd, there ─► a copy opens here
+⌘V         an image, copied files ─► put on that machine ─► the path is pasted
+⌘-click    http://localhost:3000  ─► tunnel ─► http://localhost:3000 opens here
+⌘-click    src/shot.png:12        ─► found from the pane's cwd, there ─► a copy opens here
+⇧⌘-click   the same file          ─► Quick Look (or ⌘Y over it)
+$BROWSER, xdg-open, open          ─► your browser, or Quick Look
+```
+
+"There" is wherever the program is, and the pane's daemon works that out:
+
+```
+canvas ─► gctd ─┬─ a pane here
+                ├─ a pane here, someone typed `ssh box` in it ─► box
+                └─ a pane on a [host.*] ─► its gctd ─► the same question again
 ```
 
 - **Paste.** Text pastes as text. An image (a screenshot, "Copy Image") is
@@ -173,23 +183,63 @@ here. Three things cross that gap for you:
   are. 16 MiB a file; pastes are swept after a day.
 - **Localhost links.** ⌘-click a `localhost`, `127.0.0.1`, `[::1]` or
   `0.0.0.0` http(s) URL in a remote pane and it opens through a tunnel to
-  that machine: gctnet for a ticket host, `ssh -L` for an ssh host. The tunnel
-  stays up until the canvas quits. From a shell:
+  that machine: gctnet for a ticket host, `ssh -L` for an ssh one. The local
+  port is the same number when it's free here, so OAuth, CORS and cookies
+  hold; when it's taken you get another, and the pane says which. The tunnel
+  closes with the pane, or when the pane leaves that ssh. From a shell:
 
   ```sh
   gctd tunnel enterprise 3000    # prints localhost:<port>, holds until ^C
   ```
 
+- **Sign-ins.** A URL with a localhost `redirect_uri` gets its tunnel before
+  the page opens, so the browser finds its way back to the program waiting.
 - **Paths.** ⌘-click a path and it's resolved from the pane's cwd, on the
   pane's machine: `src/a.swift`, `./a.png`, `~/notes.md`, with a trailing
   `:12` or `:12:3` dropped. A local file opens in place. A remote one is
-  fetched to `~/Library/Caches/Grand Central Terminal/remote/<host>/…` and
-  that copy opens: read-only, never executable, quarantined like a download.
-  Edits to it go nowhere.
+  fetched, a chunk at a time, to
+  `~/Library/Caches/Grand Central Terminal/remote/<host>/…` and that copy
+  opens: read-only, never executable, quarantined like a download. 4 GiB at
+  most. Edits to it go nowhere.
+- **Quick Look.** ⇧⌘-click, or ⌘Y with the pointer on the path; ⌘Y again puts
+  it away. While a program has the mouse (vim, htop), ⇧⌘-click opens instead:
+  there it's the only click that reaches a link.
+- **Links programs open.** In a remote pane `$BROWSER` and `open`/`xdg-open`
+  run `gctd browse`, which hands the link to the canvas you last typed at.
+  It opens at once if you're looking at the pane, and asks first if you
+  aren't, or if it's the second in two seconds. http(s) and files only; files
+  are only previewed. With no canvas attached the box's own tool runs. If
+  your shell's startup files reset `PATH`, `$BROWSER` still works; for the
+  rest put `~/.config/gct/shims` first.
 
-Only the daemon that owns the pty serves files, and only to links it already
-admitted. In an attached session, a pane of one of *its* hosts has no tunnel
-from you: your canvas only reaches the machines in your own `[host.*]`.
+### Ports that forward themselves
+
+```toml
+[host.enterprise]
+ticket = "gct1…"
+forward = "auto"    # default "click"
+```
+
+As soon as a program in one of that host's panes listens on a port, it's on
+this Mac too: type `localhost:3000` in the browser, no click. It closes when
+the program does. Only processes the pane started count, not the rest of the
+box, and only while a canvas is open. An attached session picks the setting up
+the next time you attach it.
+
+### In a typed ssh
+
+An `ssh box` you typed works too: links, paths and ⌘V go to `box`. GCT logs in
+a second time, so it needs a key or an agent; a `ControlPath` in your ssh
+config is reused, password logins included. Nothing needs installing there.
+
+- Relative paths need the far shell to report its cwd (OSC 7; fish does, bash
+  and zsh need a line in their rc). Without it they start at `~`.
+- `xdg-open` and `forward = "auto"` need a gctd on the box, so not here.
+- Only the first ssh counts: from `ssh a`, then `ssh b`, you get `a`.
+
+Only the daemon that owns the pty serves files and ports, and only to links it
+already admitted. Remote machines need this version of `gctd` too; with an older
+one ⌘-click still works, the rest doesn't.
 
 ## From a browser
 
