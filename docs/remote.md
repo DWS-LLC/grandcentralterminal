@@ -211,6 +211,7 @@ canvas ─► gctd ─┬─ a pane here
   are only previewed. With no canvas attached the box's own tool runs. If
   your shell's startup files reset `PATH`, `$BROWSER` still works; for the
   rest put `~/.config/gct/shims` first.
+  A Mac reached with `ssh =` doesn't get these yet; `gctd browse` works there.
 
 ### Ports that forward themselves
 

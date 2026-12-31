@@ -1,16 +1,27 @@
 # Changelog
 
-## Unreleased
+## v0.33.0
 
 ### Remote panes feel local
 
-- Tunnels keep the port number: ⌘-click `localhost:3000` in a remote pane and it's `localhost:3000` here, if that's free. They close with the pane.
-- An `ssh box` typed into a pane counts as remote: ⌘-click and ⌘V go to `box`. Needs key or agent auth.
-- `$BROWSER`, `xdg-open` and `open` in remote panes open on your Mac. OAuth sign-ins get their callback port tunneled first. GCT asks unless you're looking at the pane. By hand: `gctd browse <url | file>`.
-- Quick Look with ⇧⌘-click or ⌘Y, remote files included. Fetches stream, so the 16 MiB cap on opening remote files is now 4 GiB.
-- `forward = "auto"` in a `[host.<name>]` forwards ports as programs open them.
+- Tunnels keep the port number: ⌘-click `localhost:3000` in a remote pane and it opens as `localhost:3000` here. If that's taken you get another port and the pane says which. Tunnels close with the pane.
+- An `ssh box` typed into a pane counts as remote: ⌘-click and `⌘V` go to `box`, with nothing to install there. Needs key or agent auth, or your own `ControlPath`.
+- `$BROWSER`, `open` and `xdg-open` in remote panes open on your Mac, so `gh auth login` works. Sign-ins with a localhost callback get that port tunneled first. GCT asks before opening unless you're looking at the pane. By hand: `gctd browse <url | file>`.
+- `forward = "auto"` in a `[host.<name>]` forwards ports as programs open them, and drops them when the program stops. The default is still a click.
 
-Remote machines need the new `gctd` for all but the first.
+### Previews
+
+- Quick Look a path with `⇧⌘`-click or `⌘Y`, remote files included. `⌘Y` is `preview-link` in `[keybinds]`.
+- Remote files stream in with progress, up to 4 GiB. The cap was 16 MiB; pastes still have it.
+
+### Known limits
+
+- On a Mac reached with `ssh =`, programs don't open links here yet: `gctd browse` does. Ticket hosts and Linux are fine.
+- In a typed ssh, relative paths need the far shell to report its directory (OSC 7), else they start at `~`.
+
+### Upgrade note
+
+Same-port tunnels and typed ssh need the new `gctd` on your Mac; the rest needs it on the remote machine too. `⌘Q` leaves the old daemon running; restarting it ends every running terminal, so save your work first.
 
 ## v0.32.0
 
