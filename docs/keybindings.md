@@ -59,7 +59,8 @@ hotkey is the one exception, a system-wide key that can't be a sequence.
 | `⌘⇧S` | toggle window snapping (session-only, never moves panes) | `toggle-snapping` |
 | `⌘⇧R` | reload `config.toml` | `reload-config` |
 | `⌘⇧M` | move the focused pane to its nearest snap target (works with snapping off) | `move-window-to-snap` |
-| `⌘⇧A` | Compact Workspace: pack the focused pane’s group or inferred workspace without moving the focused pane | `relax-layout` |
+| `⌘⇧A` | Arrange Islands: gather the canvas into one island per project, around the focused pane | `relax-layout` |
+| | Compact Workspace: pack the focused pane’s group or inferred workspace without moving the focused pane | `compact-workspace` |
 | `⌘⇧E` | next session: swap the canvas to the next machine's ([remote.md](remote.md#sessions)) | `next-session` |
 | | connect to a session by address, or pick one found on the network (also ⌘P's last row, ⌘⇧P, right-click → Session; [remote.md](remote.md#connect-without-config)) | `connect-to-session` |
 | `⌘Q` | quit the canvas; panes keep running in `gctd` | |
@@ -87,8 +88,8 @@ hotkey is the one exception, a system-wide key that can't be a sequence.
 | right-click window chrome | add to / remove from group, new group |
 
 The Arrange menu (menubar) tidies the selection, else the focused group,
-else everything. Arrange By defaults to Relation, which lays out by cables
-(which pane spawned which); pick clean-up / name / directory / status / last
+else everything. Arrange By defaults to Islands (one per project); Relation
+lays out by cables (which pane spawned which); pick clean-up / name / directory / status / last
 focused / activity instead to sort, as rows / columns / grid (Arrange As).
 Picking a shape alone sorts by the last key (Name at first).
 Undo Arrange reverts.

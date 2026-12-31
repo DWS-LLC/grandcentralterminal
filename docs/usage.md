@@ -124,8 +124,33 @@ group actions on a group background, plus "New pane here".
 
 ## Arrange
 
-**Compact Workspace** (`⌘⇧A`, config action `relax-layout`) starts from the
-focused terminal. An explicit group wins. For loose panes, GCT weighs spawn
+**Arrange Islands** (`⌘⇧A`, config action `relax-layout`) sorts the whole canvas
+into islands, one per project or worktree. The focused pane and the camera hold
+still and everything else gathers around them.
+
+```
+┌ api ───────────────────┐   ┌ ui ─────────┐
+│ claude  build   server │   │ codex  vite │
+│ codex   tests          │   └─────────────┘
+└────────────────────────┘
+```
+
+- In an island, each agent leads the panes it opened. Exited panes go last.
+- A shell outside any project joins the island it belongs to, judging by what
+  opened it, paths and ports on its screen, your focus switches, and where it
+  sits. No clear answer: it stays on its own.
+- A subagent alone in a worktree stays with the agent that opened it.
+- Related islands (worktrees of one repo, one opened from the other) end up
+  next to each other. The rest keep their rough direction.
+- Groups move as blocks and floating panes stay put. With a selection, only
+  the selection moves.
+- Panes you dragged move too. **Undo Arrange** puts them back.
+
+Press it again and nothing moves. **Arrange → Explain Workspace…** lists the
+islands and why each stray joined.
+
+**Compact Workspace** (Arrange menu, config action `compact-workspace`, no
+default key) is the careful one. It starts from the focused terminal. An explicit group wins. For loose panes, GCT weighs spawn
 links, project and task context, focus and input history, and window positions.
 It also compares a few signals from visible terminal text, such as local ports
 or service names, without saving the text. Proximity or the same cwd alone
@@ -137,7 +162,7 @@ even if it still belongs to the task. The pane's titlebar menu also offers
 The focused pane and camera stay put, sizes and explicit group membership
 don't change, and compaction never runs on its own when a pane opens or closes.
 
-**Arrange → Explain Workspace…** shows the last decision for the focused
+After a compaction, **Explain Workspace…** shows the decision for the focused
 workspace, or previews current inference if none is available. It lists which
 panes connected, which signals counted, and why other panes stayed out. The
 report contains signal names, not terminal text, and can be copied.
@@ -147,8 +172,13 @@ children sit to the right of their parent, siblings stack in top-to-bottom
 order, and unrelated trees wrap in rows. It uses the selection, else the
 focused group, else the whole canvas. Outside a group, groups move as blocks.
 
-Panes glide to their new spots over `camera-animation-duration`.
-**Undo Arrange** reverts either action.
+Panes glide to their new spots over `camera-animation-duration`, and they don't
+fly through each other. They go around, wait their turn, or step aside to let
+one out, even panes that weren't going anywhere (never the focused one). A busy
+arrange takes up to three times as long. Groups fly as one block. Floating
+panes and resizes take the straight line, and so does everything when more than
+40 panes move at once.
+**Undo Arrange** reverts any of these.
 
 ## Floating
 

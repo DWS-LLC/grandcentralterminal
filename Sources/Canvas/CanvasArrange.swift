@@ -10,16 +10,21 @@
 // Relax is the same pipeline with springs for the pack step: related
 // units pull together, strangers push apart (Common/Spring).
 //
+// Islands skips the units: IslandMap decides who belongs together and
+// IslandLayout places everything, groups included as rigid blocks.
+//
 // Nothing here is live: the layout is solved once and panes stay free
 // afterwards. Every run is undoable (ArrangeState.undo).
 
 import AppKit
 import Common
 
-// Relation lays out the cable tree (Relax); sort packs by key and shape.
+// Islands clusters by what belongs together; relation lays out the cable
+// tree (Relax); sort packs by key and shape.
 enum ArrangeMode {
-    case relation, sort
+    case islands, relation, sort
 
+    static let islandsTitle = "Islands"
     static let relationTitle = "Relation"
 }
 
@@ -58,6 +63,7 @@ enum ArrangeScope {
 // What a menu item asks for: change one axis, then arrange.
 struct ArrangeAction {
     enum Change {
+        case islands
         case relation
         case key(ArrangeKey)
         case shape(ArrangeShape)
@@ -89,7 +95,7 @@ final class ArrangeState {
     // Coarser than any human-visible difference; spares the hot path.
     private static let outputResolution: CFAbsoluteTime = 1
 
-    var mode: ArrangeMode = .relation
+    var mode: ArrangeMode = .islands
     var key: ArrangeKey = .name
     var shape: ArrangeShape = .rows
     var lastWorkspaceDecision: WorkspaceDecision?
@@ -182,9 +188,11 @@ extension CanvasView {
     // False when refused (beeps); true when it ran, even if nothing moved.
     @discardableResult
     func arrangeCanvas(scope: ArrangeScope) -> Bool {
-        // Relation isn't a sort: it's the cable tree (Relax below).
-        if arrange.mode == .relation {
-            return relaxCanvas(scope: scope)
+        // Neither is a sort: islands cluster, relation is the cable tree.
+        switch arrange.mode {
+        case .islands: return islandCanvas(scope: scope)
+        case .relation: return relaxCanvas(scope: scope)
+        case .sort: break
         }
 
         // A zoomed pane's frame is local-only until unzoom.
@@ -444,6 +452,87 @@ extension CanvasView {
         return out
     }
 
+    // MARK: Islands
+
+    static let arrangeIslandsTitle = "Arrange Islands"
+
+    // ⌘⇧A: the selection if there is one, else everything. A focused group
+    // doesn't narrow it; the menu does that.
+    func arrangeIslands() {
+        islandCanvas(scope: liveSelected().isEmpty ? .all : .selection)
+    }
+
+    // False when refused (beeps). Drags don't pin a pane here: you asked for
+    // a tidy canvas, and Undo Arrange has the old one.
+    @discardableResult
+    private func islandCanvas(scope: ArrangeScope) -> Bool {
+        guard zoomSavedPane == nil else { NSSound.beep(); return false }
+
+        let rects = paneRects()
+        let resolved = resolveArrangeScope(scope)
+        let items = islandPanes(resolved, rects: rects)
+        guard items.count >= 2 else { NSSound.beep(); return false }
+
+        let chart = IslandMap.chart(items, focusTrail: arrange.workspaceFocusTrail)
+        let gap = Double(GCTConfig.current.windowGap)
+        let moving = Set(items.map(\.meta.id))
+        let viewport = ArrangeSize(w: fitViewport.width, h: fitViewport.height)
+
+        // Inside a group, the whole result dodges as one: it stays a group.
+        var obstacles = staying(moving: moving, rects: rects)
+        if case .group = resolved { obstacles = [] }
+
+        var frames = IslandLayout.place(chart, panes: items, anchor: items.firstIndex { $0.meta.id == focusedID },
+                                        obstacles: obstacles, viewport: viewport, gap: gap)
+        if case .group = resolved {
+            frames = clearance(of: frames, scope: resolved, moving: moving, rects: rects, gap: gap)
+        }
+
+        let moves = zip(items, frames).filter { $0.meta.rect != $1 }.map { PaneRect(id: $0.meta.id, rect: $1) }
+        arrange.lastWorkspaceDecision = islandDecision(chart, items, moved: moves.count)
+        commitArrange(moves, from: rects)
+        return true
+    }
+
+    // Floating panes stay where they float.
+    private func islandPanes(_ scope: ArrangeScope, rects: [PaneID: Rect]) -> [IslandPane] {
+        let now = CFAbsoluteTimeGetCurrent()
+        let floating = floatingPanes()
+        return arrangeUnits(scope, rects: rects).flatMap { unit in
+            unit.panes.compactMap { id -> IslandPane? in
+                guard let pane = panes[id], let rect = rects[id],
+                      unit.group != nil || !floating.contains(id) else { return nil }
+                var meta = pane.meta
+                meta.rect = rect
+                meta.name = pane.displayName
+                return IslandPane(meta, signals: workspaceSignals(pane, now: now), group: unit.group)
+            }
+        }.sorted { $0.meta.id.description < $1.meta.id.description }
+    }
+
+    private func workspaceSignals(_ pane: PaneView, now: CFAbsoluteTime) -> WorkspaceScope.Signals {
+        let activity = arrange.workspaceActivity(pane.id, now: now)
+        return .init(task: programStatus.workspaceTitle(for: pane.id),
+                     resources: pane.host?.workspaceResources() ?? [], lastInput: activity.input,
+                     manuallyPlaced: pane.meta.manuallyPlaced, openedAt: activity.opened)
+    }
+
+    // What Explain Workspace shows: every island, and why strays joined.
+    private func islandDecision(_ chart: IslandChart, _ items: [IslandPane], moved: Int) -> WorkspaceDecision? {
+        guard let focus = focusedID else { return nil }
+
+        var lines = ["\(chart.islands.count) islands. Moved \(moved) of \(items.count) panes."]
+        for island in chart.islands {
+            lines += ["", island.name.uppercased()]
+            for pane in island.panes {
+                let name = items[pane].meta.name ?? items[pane].meta.id.description
+                lines.append("• " + name + (island.adopted[pane].map { ": \($0)" } ?? ""))
+            }
+        }
+        return WorkspaceDecision(focus: focus, members: Set(items.map(\.meta.id)),
+                                 detail: lines.joined(separator: "\n"))
+    }
+
     // MARK: Compact Workspace
 
     static let compactWorkspaceTitle = "Compact Workspace"
@@ -510,11 +599,7 @@ extension CanvasView {
             value.rect = NSRectOverlap.from(worldFrame(pane))
             meta[id] = value
             guard !value.floating, !grouped.contains(id) else { continue }
-            let activity = arrange.workspaceActivity(id, now: now)
-            let task = programStatus.workspaceTitle(for: id)
-            signals[id] = .init(task: task, resources: pane.host?.workspaceResources() ?? [],
-                                lastInput: activity.input, manuallyPlaced: value.manuallyPlaced,
-                                openedAt: activity.opened)
+            signals[id] = workspaceSignals(pane, now: now)
         }
         let explanation = WorkspaceScope.explain(from: focus, panes: meta, excluding: grouped,
                                                  focusTrail: arrange.workspaceFocusTrail, signals: signals,
@@ -529,7 +614,7 @@ extension CanvasView {
         let when: String
         if let last, last.focus == focus || last.members.contains(focus) {
             decision = last
-            when = "Last compaction"
+            when = "Last arrange"
         } else if let scope = focusedWorkspace() {
             decision = workspaceDecision(scope, placement: "Preview only. No panes moved.")
             when = "Current inference"

@@ -19,8 +19,9 @@ enum GCTMenus {
         var out = [NSMenuItem]()
 
         let by = NSMenuItem(title: "Arrange By", action: nil, keyEquivalent: "")
+        let islands = actionItem(ArrangeMode.islandsTitle, ArrangeAction(change: .islands, scope: scope), target)
         let relation = actionItem(ArrangeMode.relationTitle, ArrangeAction(change: .relation, scope: scope), target)
-        by.submenu = submenu("Arrange By", [relation] + ArrangeKey.allCases.map {
+        by.submenu = submenu("Arrange By", [islands, relation] + ArrangeKey.allCases.map {
             actionItem($0.title, ArrangeAction(change: .key($0), scope: scope), target)
         })
         out.append(by)
@@ -50,6 +51,7 @@ enum GCTMenus {
                                 keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Explain Workspace…",
                                 action: #selector(CanvasView.explainWorkspaceMenu(_:)), keyEquivalent: ""))
+        menu.addItem(actionItem(ArrangeMode.islandsTitle, ArrangeAction(change: .islands, scope: .auto), nil))
         menu.addItem(actionItem(ArrangeMode.relationTitle, ArrangeAction(change: .relation, scope: .auto), nil))
         for key in ArrangeKey.allCases {
             menu.addItem(actionItem(key.title, ArrangeAction(change: .key(key), scope: .auto), nil))
@@ -115,6 +117,7 @@ extension CanvasView: NSMenuItemValidation {
         let prior = (mode: arrange.mode, key: arrange.key, shape: arrange.shape)
         // A key or a shape is a sort: from Relation, the remembered other half.
         switch action.change {
+        case .islands: arrange.mode = .islands
         case .relation: arrange.mode = .relation
         case .key(let key): (arrange.mode, arrange.key) = (.sort, key)
         case .shape(let shape): (arrange.mode, arrange.shape) = (.sort, shape)
@@ -184,7 +187,8 @@ extension CanvasView: NSMenuItemValidation {
             guard let action = item.representedObject as? ArrangeAction else { return false }
             let sorting = arrange.mode == .sort
             switch action.change {
-            case .relation: item.state = sorting ? .off : .on
+            case .islands: item.state = arrange.mode == .islands ? .on : .off
+            case .relation: item.state = arrange.mode == .relation ? .on : .off
             case .key(let key): item.state = sorting && key == arrange.key ? .on : .off
             case .shape(let shape): item.state = sorting && shape == arrange.shape ? .on : .off
             }

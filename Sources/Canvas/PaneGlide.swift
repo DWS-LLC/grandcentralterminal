@@ -4,8 +4,9 @@
 //
 // Each pane flies on its own clock: a new target mid-flight bends from
 // wherever the pane is now, and the pane drops out of its old batch.
-// Panes started together land together. Terminals reflow once, on land:
-// reflowing 120 times a second is just rude.
+// A step with a track follows it (PaneRoutes: around the others, maybe after
+// a wait) and rests at the end until its batch lands. Terminals reflow once,
+// on land: reflowing 120 times a second is just rude.
 
 import AppKit
 import Common
@@ -14,6 +15,7 @@ struct GlideStep {
     var id: PaneID
     var from: Rect
     var to: Rect
+    var track: PaneRoutes.Track?
 }
 
 final class PaneGlide {
@@ -26,6 +28,17 @@ final class PaneGlide {
         var started: Double
         var duration: Double
         var batch: Int
+        var track: PaneRoutes.Track?
+
+        func frame(at elapsed: Double) -> Rect {
+            if let track {
+                let p = track.origin(at: elapsed)
+                return Rect(x: p.x, y: p.y, w: to.w, h: to.h)
+            }
+            let t = elapsed / duration
+            let ease = t < 0.5 ? 2 * t * t : 1 - pow(-2 * t + 2, 2) / 2
+            return PaneGlide.lerp(from, to, ease)
+        }
     }
 
     private struct Batch {
@@ -45,6 +58,8 @@ final class PaneGlide {
     // Where a flying pane is headed; nil when it sits still.
     func target(of id: PaneID) -> Rect? { flights[id]?.to }
 
+    var flying: [PaneID] { Array(flights.keys) }
+
     // `land` gets the batch's final rects once its last pane arrives.
     // A pane retargeted elsewhere first is left out of it.
     func run(_ steps: [GlideStep], duration: Double,
@@ -60,7 +75,8 @@ final class PaneGlide {
         for s in steps {
             leave(s.id)
             flights[s.id] = Flight(from: s.from, to: s.to, started: now,
-                                   duration: secs, batch: key)
+                                   duration: s.track.map { max($0.end, Self.minDuration) } ?? secs,
+                                   batch: key, track: s.track)
         }
         start()
     }
@@ -96,14 +112,14 @@ final class PaneGlide {
         var frames = [PaneRect]()
         var done = [PaneID]()
         for (id, f) in flights {
-            let t = min((now - f.started) / f.duration, 1)
-            if t >= 1 {
+            let elapsed = now - f.started
+            if elapsed >= f.duration {
+                // Its batch may still be flying: be there, not nearly there.
+                frames.append(PaneRect(id: id, rect: f.to))
                 done.append(id)
                 continue
             }
-
-            let ease = t < 0.5 ? 2 * t * t : 1 - pow(-2 * t + 2, 2) / 2
-            frames.append(PaneRect(id: id, rect: Self.lerp(f.from, f.to, ease)))
+            frames.append(PaneRect(id: id, rect: f.frame(at: elapsed)))
         }
 
         if !frames.isEmpty { tween?(frames) }

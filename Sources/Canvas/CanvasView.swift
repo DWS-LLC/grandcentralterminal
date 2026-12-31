@@ -2924,7 +2924,8 @@ final class CanvasView: NSView {
         case .reloadConfig: reloadConfig()
         case .nextSession: nextSession()
         case .connectToSession: connectToSession()
-        case .relaxLayout: compactWorkspace()
+        case .relaxLayout: arrangeIslands()
+        case .compactWorkspace: compactWorkspace()
         case .explainWorkspace: explainWorkspace()
         case .commandGroupAssign1, .commandGroupRecall1,
              .commandGroupAssign2, .commandGroupRecall2,
